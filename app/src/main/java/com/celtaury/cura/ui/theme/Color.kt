@@ -16,17 +16,68 @@ val OnAccentOrange = Color(0xFF7A3E0E)
 val AccentOrangeContainerDark = Color(0xFF533012) // dark mode card background
 val OnAccentOrangeDark = Color(0xFFFFD9B0)
 
-// Storage bar: petrol → leaf (matches the Figma gradient fill)
+// Semantic accents (light / dark) so feature badges & swipe reveals stay legible in both themes
+val KeepGreen = Color(0xFF2E7D32)
+val KeepGreenContainer = Color(0xFFE3F7D8)
+val KeepGreenContainerDark = Color(0xFF1A3A27)
+val OnKeepGreenDark = Color(0xFF9BE6A5)
+
+val StorageBadgeBg = Color(0xFF234B54)
+val StorageBadgeBgDark = Color(0xFF1E464E)
+
+// Storage bar: rich multi-stop petrol -> teal -> vibrant lime double-gradient (per prototype)
 val StorageFillGradient = Brush.horizontalGradient(
-    colors = listOf(Petrol, Color(0xFF4F6F6B), Leaf)
+    colors = listOf(
+        Color(0xFF1E564F),
+        Color(0xFF2C7E6A),
+        Color(0xFF45B07C),
+        Color(0xFF75DB6F),
+        Color(0xFF8CE865)
+    )
 )
 
-// Home top glow: soft mint fading out (Figma background vibe)
+// Home top glow: dual lime-mint ambient aura matching the prototype
 val HomeGlowGradient = Brush.verticalGradient(
-    colors = listOf(Color(0xFFD8F2DC), Color(0xFFEFF7EE), Color.Transparent)
+    colors = listOf(
+        Color(0xFFD6F882),
+        Color(0xFFB8F4C8),
+        Color(0xFFE8FAF1),
+        Color(0xFFF4FAF5),
+        Color.Transparent
+    )
 )
 
-// Dark mode home glow
+// Dark mode home glow: deep atmospheric petrol-emerald glow
 val HomeGlowGradientDark = Brush.verticalGradient(
-    colors = listOf(Color(0xFF12312F), Color(0xFF0F1A1C), Color.Transparent)
+    colors = listOf(
+        Color(0xFF194236),
+        Color(0xFF122E2B),
+        Color(0xFF0F1E1F),
+        Color.Transparent
+    )
 )
+
+// Quick Clean button glow stroke (Shapeframe): vibrant double gradient
+val QuickCleanShapeframeStroke = Brush.horizontalGradient(
+    colors = listOf(
+        Color(0xFF88EA84),
+        Color(0xFF56D69E),
+        Color(0xFF7FE2B8)
+    )
+)
+
+// Ambient card surface gradients
+val HeroImpactGradient = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFFDFF2E4),
+        Color(0xFFEFF8F2)
+    )
+)
+
+val HeroImpactGradientDark = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFF1B3D2E),
+        Color(0xFF142920)
+    )
+)
+

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.celtaury.cura.R
 import com.celtaury.cura.core.monthLabelOf
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 
 /** One calendar month inside a deck/browsable list: its key and its indexes. */
 data class MonthSlice(val key: String, val indexes: List<Int>)
@@ -78,6 +79,7 @@ fun MonthSidebar(
 ) {
     if (!visible) return
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surface
@@ -101,7 +103,10 @@ fun MonthSidebar(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = isEnabled) { onPick(slice) }
+                        .clickable(enabled = isEnabled) {
+                            haptics.click()
+                            onPick(slice)
+                        }
                         .padding(horizontal = 24.dp, vertical = 13.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically

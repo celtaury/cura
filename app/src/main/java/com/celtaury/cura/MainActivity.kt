@@ -1,31 +1,39 @@
 package com.celtaury.cura
 
+import android.graphics.Color
 import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.lifecycleScope
 import com.celtaury.cura.core.InstantDeletePrefs
-import com.celtaury.cura.core.TrashLog
 import com.celtaury.cura.core.SavedStats
 import com.celtaury.cura.core.ThemePrefs
-import com.celtaury.cura.ui.summary.SummaryScreen
+import com.celtaury.cura.core.TrashLog
 import com.celtaury.cura.ui.deck.DeckFlowForRoute
+import com.celtaury.cura.ui.summary.SummaryScreen
 import com.celtaury.cura.ui.theme.CuraTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,15 +55,13 @@ class MainActivity : AppCompatActivity() {
             TrashLog.purgeInstantExpired(applicationContext)
         }
         setContent {
-            Surface(modifier = Modifier.fillMaxSize()) {
-                CuraApp()
-            }
+            CuraApp(activity = this)
         }
     }
 }
 
 @Composable
-fun CuraApp() {
+fun CuraApp(activity: ComponentActivity? = null) {
     val context = LocalContext.current
     // Warm the saved-counter once at start (it is read on the dashboard)
     // and load the theme override before the first frame picks a scheme.
@@ -68,6 +74,23 @@ fun CuraApp() {
         ThemePrefs.LIGHT -> false
         ThemePrefs.DARK -> true
         else -> isSystemInDarkTheme()
+    }
+
+    // Keep system status & navigation bar icon contrast synced with Cura's
+    // in-app theme override (Light / Dark / System).
+    SideEffect {
+        activity?.enableEdgeToEdge(
+            statusBarStyle = if (dark) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            },
+            navigationBarStyle = if (dark) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            }
+        )
     }
 
     CuraTheme(darkTheme = dark) {
@@ -108,25 +131,33 @@ private fun CuraNav() {
     // Settings. On a true first launch the stack is empty and back exits.
     BackHandler(enabled = backStack.isNotEmpty()) { goBack() }
 
-    when {
-        route == "onboarding" -> OnboardingScreen(onDone = {
-            backStack.clear()
-            route = "dashboard"
-        })
-        route == "quick_clean" -> QuickCleanScreen(onBack = goBack, onNavigate = navigate)
-        route == "large_files" -> LargeFilesScreen(onBack = goBack)
-        route == "screenshots" -> OldScreenshotsScreen(onBack = goBack)
-        route == "suggest" -> SuggestScreen(onBack = goBack)
-        route == "old_media" -> OldMediaScreen(onBack = goBack)
-        route == "organize" -> OrganizeImagesScreen(onBack = goBack)
-        route == "compress" -> CompressScreen(onBack = goBack)
-        route == "social" -> SocialCleanerScreen(onBack = goBack, onNavigate = navigate)
-        route == "keepsafe" -> KeepSafeScreen(onBack = goBack)
-        route == "trash" -> TrashScreen(onBack = goBack)
-        route == "more" -> MoreToolsScreen(onBack = goBack, onNavigate = navigate)
-        route == "settings" -> SettingsScreen(onBack = goBack, onNavigate = navigate)
-        route == "summary" -> SummaryScreen(onBack = goBack)
-        route.startsWith("deck_") -> DeckFlowForRoute(route = route, onBack = goBack)
-        else -> DashboardScreen(onNavigate = navigate)
+    AnimatedContent(
+        targetState = route,
+        transitionSpec = {
+            fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+        },
+        label = "cura_nav"
+    ) { currentRoute ->
+        when {
+            currentRoute == "onboarding" -> OnboardingScreen(onDone = {
+                backStack.clear()
+                route = "dashboard"
+            })
+            currentRoute == "quick_clean" -> QuickCleanScreen(onBack = goBack, onNavigate = navigate)
+            currentRoute == "large_files" -> LargeFilesScreen(onBack = goBack)
+            currentRoute == "screenshots" -> OldScreenshotsScreen(onBack = goBack)
+            currentRoute == "suggest" -> SuggestScreen(onBack = goBack)
+            currentRoute == "old_media" -> OldMediaScreen(onBack = goBack)
+            currentRoute == "organize" -> OrganizeImagesScreen(onBack = goBack)
+            currentRoute == "compress" -> CompressScreen(onBack = goBack)
+            currentRoute == "social" -> SocialCleanerScreen(onBack = goBack, onNavigate = navigate)
+            currentRoute == "keepsafe" -> KeepSafeScreen(onBack = goBack)
+            currentRoute == "trash" -> TrashScreen(onBack = goBack)
+            currentRoute == "more" -> MoreToolsScreen(onBack = goBack, onNavigate = navigate)
+            currentRoute == "settings" -> SettingsScreen(onBack = goBack, onNavigate = navigate)
+            currentRoute == "summary" -> SummaryScreen(onBack = goBack)
+            currentRoute.startsWith("deck_") -> DeckFlowForRoute(route = currentRoute, onBack = goBack)
+            else -> DashboardScreen(onNavigate = navigate)
+        }
     }
 }

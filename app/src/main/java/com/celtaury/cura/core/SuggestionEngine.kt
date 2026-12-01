@@ -2,6 +2,8 @@ package com.celtaury.cura.core
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import com.celtaury.cura.R
 
@@ -68,12 +70,21 @@ object SuggestionEngine {
     suspend fun pick(context: Context): Pick? = withContext(Dispatchers.IO) {
         // in-session judgments AND persisted ones (SuggestPrefs) both bury a file
         val buried = judged + SuggestPrefs.judged(context)
-        val shots = Scanner.oldScreenshots(context, minAgeDays = 30)
-            .filter { it.uri.toString() !in buried }
-        val olds = Scanner.oldMedia(context, minAgeDays = 60)
-            .filter { it.uri.toString() !in buried }
-        val forgotten = Scanner.forgottenPhoto(context)
-            ?.takeIf { it.uri.toString() !in buried }
+        val (shots, olds, forgotten) = coroutineScope {
+            val shotsDef = async {
+                Scanner.oldScreenshots(context, minAgeDays = 30)
+                    .filter { it.uri.toString() !in buried }
+            }
+            val oldsDef = async {
+                Scanner.oldMedia(context, minAgeDays = 60)
+                    .filter { it.uri.toString() !in buried }
+            }
+            val forgottenDef = async {
+                Scanner.forgottenPhoto(context)
+                    ?.takeIf { it.uri.toString() !in buried }
+            }
+            Triple(shotsDef.await(), oldsDef.await(), forgottenDef.await())
+        }
 
         val families = listOfNotNull(
             if (shots.isNotEmpty()) {

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.celtaury.cura.R
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -67,6 +68,7 @@ fun SwipeActionItem(
 ) {
     val offsetX = remember { androidx.compose.animation.core.Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val haptics = rememberCuraHaptics()
     val density = LocalDensity.current
     val thresholdPx = with(density) { 85.dp.toPx() }
 
@@ -147,22 +149,34 @@ fun SwipeActionItem(
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .pointerInput(isQueued) {
+                    var crossed = false
                     detectHorizontalDragGestures(
+                        onDragStart = { crossed = false },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
+                            val next = (offsetX.value + dragAmount)
+                                .coerceIn(-thresholdPx * 1.5f, thresholdPx * 1.5f)
+                            val absNext = abs(next)
+                            if (!crossed && absNext >= thresholdPx) {
+                                crossed = true
+                                haptics.threshold()
+                            } else if (crossed && absNext < thresholdPx * 0.85f) {
+                                crossed = false
+                            }
                             scope.launch {
-                                val next = (offsetX.value + dragAmount)
-                                    .coerceIn(-thresholdPx * 1.5f, thresholdPx * 1.5f)
                                 offsetX.snapTo(next)
                             }
                         },
                         onDragEnd = {
-                            // Action FIRST — instant state change — then the
-                            // snapback in parallel. Chaining the action after a
-                            // soft spring delayed feedback by ~2 s (old bug #6).
                             when {
-                                offsetX.value > thresholdPx -> onSwipeRight()
-                                offsetX.value < -thresholdPx -> onSwipeLeft()
+                                offsetX.value > thresholdPx -> {
+                                    haptics.confirm()
+                                    onSwipeRight()
+                                }
+                                offsetX.value < -thresholdPx -> {
+                                    haptics.reject()
+                                    onSwipeLeft()
+                                }
                             }
                             scope.launch {
                                 offsetX.animateTo(

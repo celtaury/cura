@@ -24,13 +24,14 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,8 +42,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +72,10 @@ import com.celtaury.cura.core.Scanner
 import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.monthLabelOf
 import com.celtaury.cura.core.rememberConfirmableDelete
+import com.celtaury.cura.ui.components.CuraLoadingState
+import com.celtaury.cura.ui.components.CuraStatusState
+import com.celtaury.cura.ui.components.CuraTopBar
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import com.celtaury.cura.ui.deck.MonthSidebar
 import com.celtaury.cura.ui.deck.MonthSlice
 import com.celtaury.cura.ui.preview.MediaPreviewDialog
@@ -107,9 +110,9 @@ fun BrowseGalleryScreen(onBack: () -> Unit) {
 private fun BrowseContent(onBack: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
-    // Resolved at composition for non-composable callbacks (snackbar labels).
     val undoLabel = stringResource(R.string.common_btn_undo)
 
     var months by remember { mutableStateOf<List<Pair<String, List<MediaItem>>>>(emptyList()) }
@@ -216,54 +219,39 @@ private fun BrowseContent(onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
             Column {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(stringResource(R.string.dash_open_browse), fontWeight = FontWeight.Bold)
-                            // Batch K: the per-tile swipe legend is gone —
-                            // the month header taps and the picker teach the
-                            // screen, and the deck's coach marks stay the
-                            // single tutor.
-                            Text(
-                                pluralStringResource(
-                                    R.plurals.common_files_bytes,
-                                    visibleMonths.sumOf { it.second.size },
-                                    visibleMonths.sumOf { it.second.size },
-                                    humanBytes(visibleMonths.sumOf { p -> p.second.sumOf { it.sizeBytes } })
-                                ),
-                                fontSize = 12.sp,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back_cd))
-                        }
-                    },
+                CuraTopBar(
+                    title = stringResource(R.string.dash_open_browse),
+                    subtitle = pluralStringResource(
+                        R.plurals.common_files_bytes,
+                        visibleMonths.sumOf { it.second.size },
+                        visibleMonths.sumOf { it.second.size },
+                        humanBytes(visibleMonths.sumOf { p -> p.second.sumOf { it.sizeBytes } })
+                    ),
+                    onBack = onBack,
                     actions = {
-                        // Batch K: the deck's month-jump affordance, here too.
-                        // Batch L: shown even with ONE month — a collapsed
-                        // library must still SEE the picker, not wonder where
-                        // the feature went.
                         if (visibleMonths.isNotEmpty()) {
-                            IconButton(onClick = { pickerOpen = true }) {
+                            IconButton(onClick = {
+                                haptics.click()
+                                pickerOpen = true
+                            }) {
                                 Icon(
                                     Icons.Default.CalendarMonth,
                                     contentDescription = stringResource(R.string.deck_jump_month)
                                 )
                             }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background)
+                    }
                 )
                 if (queued.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .padding(start = 20.dp, bottom = 8.dp)
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CircleShape)
                             .background(cs.errorContainer)
-                            .clickable { purge(queued) }
+                            .clickable {
+                                haptics.click()
+                                purge(queued)
+                            }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -285,30 +273,17 @@ private fun BrowseContent(onBack: () -> Unit) {
         }
     ) { padding ->
         when {
-            loading -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                CircularProgressIndicator(color = cs.primary, modifier = Modifier.size(56.dp))
-                Spacer(Modifier.height(14.dp))
-                Text(stringResource(R.string.browse_loading), color = cs.onSurfaceVariant)
-            }
+            loading -> CuraLoadingState(
+                message = stringResource(R.string.browse_loading),
+                modifier = Modifier.padding(padding)
+            )
 
-            months.all { it.second.isEmpty() } -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("🌿", fontSize = 52.sp)
-                Spacer(Modifier.height(12.dp))
-                Text(stringResource(R.string.browse_empty), style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    stringResource(R.string.browse_empty_body),
-                    color = cs.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
+            months.all { it.second.isEmpty() } -> CuraStatusState(
+                icon = Icons.Default.CheckCircle,
+                title = stringResource(R.string.browse_empty),
+                subtitle = stringResource(R.string.browse_empty_body),
+                modifier = Modifier.padding(padding)
+            )
 
             else -> LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
@@ -330,7 +305,10 @@ private fun BrowseContent(onBack: () -> Unit) {
                             Modifier
                                 .padding(top = 10.dp, bottom = 2.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { pickerOpen = true }
+                                .clickable {
+                                    haptics.click()
+                                    pickerOpen = true
+                                }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -417,6 +395,7 @@ private fun BrowseTile(
     onTap: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val scope = rememberCoroutineScope()
     val thresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
     val offsetX = remember { Animatable(0f) }
@@ -438,14 +417,19 @@ private fun BrowseTile(
                     else -> cs.surfaceVariant
                 }
             )
-            .clickable(onClick = onTap)
+            .clickable {
+                haptics.click()
+                onTap()
+            }
             .pointerInput(item.uri) {
+                var crossed = false
                 detectHorizontalDragGestures(
+                    onDragStart = { crossed = false },
                     onDragEnd = {
                         val x = offsetX.value
-                        // Action first, fly-off in parallel — instant feedback
                         when {
                             x > thresholdPx -> {
+                                haptics.confirm()
                                 onSwipeRight()
                                 scope.launch {
                                     offsetX.animateTo(600f, tween(180))
@@ -453,6 +437,7 @@ private fun BrowseTile(
                                 }
                             }
                             x < -thresholdPx -> {
+                                haptics.reject()
                                 onSwipeLeft()
                                 scope.launch {
                                     offsetX.animateTo(-600f, tween(180))
@@ -465,7 +450,15 @@ private fun BrowseTile(
                     onDragCancel = { scope.launch { offsetX.snapTo(0f) } },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        scope.launch { offsetX.snapTo(offsetX.value + amount) }
+                        val next = offsetX.value + amount
+                        val absNext = kotlin.math.abs(next)
+                        if (!crossed && absNext >= thresholdPx) {
+                            crossed = true
+                            haptics.threshold()
+                        } else if (crossed && absNext < thresholdPx * 0.85f) {
+                            crossed = false
+                        }
+                        scope.launch { offsetX.snapTo(next) }
                     }
                 )
             }
@@ -499,12 +492,18 @@ private fun BrowseTile(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(cs.error)
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .padding(5.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(cs.error),
+                contentAlignment = Alignment.Center
             ) {
-                Text("🧹", fontSize = 11.sp)
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = stringResource(R.string.prev_queued_short),
+                    tint = cs.onError,
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }

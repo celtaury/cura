@@ -1,6 +1,9 @@
 package com.celtaury.cura.ui.summary
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,10 +51,13 @@ import com.celtaury.cura.R
 import com.celtaury.cura.StorageInfo
 import com.celtaury.cura.core.KeepSafe
 import com.celtaury.cura.core.SavedStats
+import com.celtaury.cura.core.ThemePrefs
 import com.celtaury.cura.core.TrashLog
 import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.relativeDays
 import com.celtaury.cura.getDeviceStorageInfo
+import com.celtaury.cura.ui.theme.HeroImpactGradient
+import com.celtaury.cura.ui.theme.HeroImpactGradientDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -89,6 +95,12 @@ fun SummaryScreen(onBack: () -> Unit) {
             history = TrashLog.entries(context)
         }
         loading = false
+    }
+
+    val dark = when (ThemePrefs.mode) {
+        ThemePrefs.LIGHT -> false
+        ThemePrefs.DARK -> true
+        else -> isSystemInDarkTheme()
     }
 
     Scaffold(
@@ -134,22 +146,28 @@ fun SummaryScreen(onBack: () -> Unit) {
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = cs.tertiaryContainer)
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                        Text(
-                            stringResource(R.string.more_impact),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = cs.onTertiaryContainer
-                        )
-                        Text(
-                            if (loading) "…" else humanBytes(savedBytes),
-                            style = MaterialTheme.typography.displaySmall,
-                            color = cs.onTertiaryContainer
-                        )
-                        Text(
-                            pluralStringResource(R.plurals.more_sessions_n, sessions, sessions),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onTertiaryContainer
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (dark) HeroImpactGradientDark else HeroImpactGradient)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                            Text(
+                                stringResource(R.string.more_impact),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = cs.onTertiaryContainer
+                            )
+                            Text(
+                                if (loading) "…" else humanBytes(savedBytes),
+                                style = MaterialTheme.typography.displaySmall,
+                                color = cs.onTertiaryContainer
+                            )
+                            Text(
+                                pluralStringResource(R.plurals.more_sessions_n, sessions, sessions),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onTertiaryContainer
+                            )
+                        }
                     }
                 }
             }

@@ -92,6 +92,7 @@ internal fun compressImage(
             bitmap.recycle()
             return CompressResult.AlreadySmall
         }
+        PhotoMind.invalidate()
         CompressResult.Done(saved, encoded.first.size.toLong(), encoded.second)
     } catch (e: Exception) {
         Log.w(COMPRESS_TAG, "compress failed: ${item.displayName}", e)

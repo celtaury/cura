@@ -69,6 +69,7 @@ import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.openSystemFilesApp
 import com.celtaury.cura.core.rememberDeleteController
 import com.celtaury.cura.core.rememberRestoreController
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +116,7 @@ fun TrashScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val haptics = rememberCuraHaptics()
 
     val files = remember { mutableStateListOf<TrashedFile>() }
     var loading by remember { mutableStateOf(true) }
@@ -122,32 +124,27 @@ fun TrashScreen(onBack: () -> Unit) {
     var listSupported by remember { mutableStateOf(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) }
     var restoring by remember { mutableStateOf(false) }
 
-    // Log first (always works), system-trash rows merged in as a bonus.
-    // (Declared BEFORE the purge/restore code below on purpose: Kotlin local
-    //  functions cannot be referenced before their declaration point.)
-    suspend fun reload() = withContext(Dispatchers.IO) {
-        // 1.0.3: Instant-delete entries older than 5 days are hard-deleted
-        // HERE, not at Android's 30-day leisure — that is the whole point
-        // of the shortened grace.
-        TrashLog.purgeInstantExpired(context)
-        val logged = TrashLog.entries(context).map { entry ->
-            val grace = if (entry.instant) TrashLog.INSTANT_GRACE_DAYS else TrashLog.TRASH_WINDOW_DAYS
-            TrashedFile(
-                // 1.0.3: logged URIs can go stale (row renamed/swept by the
-                // OEM) — restore and thumbnails go through the LIVE row.
-                uri = refreshTrashedUri(context, entry.uri.toUri(), entry.name, entry.bytes),
-                name = entry.name,
-                bytes = entry.bytes,
-                graceDays = grace,
-                expiresAt = entry.trashedAtMs + grace * 86_400_000L,
-                trashedAtMs = entry.trashedAtMs,
-                fromLog = true
-            )
+    suspend fun reload() {
+        val combined = withContext(Dispatchers.IO) {
+            TrashLog.purgeInstantExpired(context)
+            val logged = TrashLog.entries(context).map { entry ->
+                val grace = if (entry.instant) TrashLog.INSTANT_GRACE_DAYS else TrashLog.TRASH_WINDOW_DAYS
+                TrashedFile(
+                    uri = refreshTrashedUri(context, entry.uri.toUri(), entry.name, entry.bytes),
+                    name = entry.name,
+                    bytes = entry.bytes,
+                    graceDays = grace,
+                    expiresAt = entry.trashedAtMs + grace * 86_400_000L,
+                    trashedAtMs = entry.trashedAtMs,
+                    fromLog = true
+                )
+            }
+            val seenUris = logged.map { it.uri.toString() }.toSet()
+            val live = queryTrash(context).filter { row -> row.uri.toString() !in seenUris }
+            (logged + live).sortedWith(compareBy { it.expiresAt ?: Long.MAX_VALUE })
         }
-        val seenUris = logged.map { it.uri.toString() }.toSet()
-        val live = queryTrash(context).filter { row -> row.uri.toString() !in seenUris }
         files.clear()
-        files.addAll(logged + live)
+        files.addAll(combined)
     }
 
     // ── Delete everything (Batch F) — this screen's one destructive act.
@@ -271,7 +268,10 @@ fun TrashScreen(onBack: () -> Unit) {
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = {
+                        haptics.click()
+                        onBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back_cd))
                     }
                 },
@@ -307,7 +307,10 @@ fun TrashScreen(onBack: () -> Unit) {
                             )
                             Spacer(Modifier.height(10.dp))
                             Button(
-                                onClick = { openFilesApp() },
+                                onClick = {
+                                    haptics.click()
+                                    openFilesApp()
+                                },
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = MaterialTheme.shapes.large
                             ) { Text(stringResource(R.string.trash_open_files)) }
@@ -358,7 +361,10 @@ fun TrashScreen(onBack: () -> Unit) {
                         }
                     }
                     Button(
-                        onClick = { requestRestore(files.toList()) },
+                        onClick = {
+                            haptics.click()
+                            requestRestore(files.toList())
+                        },
                         enabled = !restoring,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -372,7 +378,10 @@ fun TrashScreen(onBack: () -> Unit) {
                         )
                     }
                     TextButton(
-                        onClick = { requestPurge() },
+                        onClick = {
+                            haptics.confirm()
+                            requestPurge()
+                        },
                         enabled = !purging && !restoring,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -383,25 +392,14 @@ fun TrashScreen(onBack: () -> Unit) {
                         )
                     }
                     TextButton(
-                        onClick = { openFilesApp() },
-                        modifier = Modifier.fillMaxWidth()
+                        onClick = {
+                            haptics.click()
+                            openFilesApp()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
                     ) { Text(stringResource(R.string.trash_open_files_instead)) }
-                    // 1.0.3 (user report: "show where the trash is"): the
-                    // exact steps under the button, not buried in Settings.
-                    Text(
-                        stringResource(R.string.trash_files_steps),
-                        fontSize = 11.sp,
-                        color = cs.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    )
-                    Text(
-                        stringResource(R.string.trash_footer),
-                        fontSize = 11.sp,
-                        color = cs.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
-                    )
                 }
             }
         }
@@ -443,6 +441,7 @@ fun TrashScreen(onBack: () -> Unit) {
 @Composable
 private fun TrashRow(file: TrashedFile, onRestore: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val thumbFallback = rememberVectorPainter(Icons.Default.Description)
     Card(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -462,10 +461,14 @@ private fun TrashRow(file: TrashedFile, onRestore: () -> Unit) {
             val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = file.uri) {
                 value = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.loadThumbnail(
-                            file.uri, android.util.Size(160, 160), null
-                        )
-                    }.recoverCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            context.contentResolver.loadThumbnail(
+                                file.uri, android.util.Size(160, 160), null
+                            )
+                        } else {
+                            null
+                        }
+                    }.getOrNull()?.asImageBitmap() ?: runCatching {
                         context.contentResolver.openInputStream(file.uri)?.use { input ->
                             android.graphics.BitmapFactory.decodeStream(
                                 input,
@@ -524,7 +527,10 @@ private fun TrashRow(file: TrashedFile, onRestore: () -> Unit) {
                     color = cs.onSurfaceVariant
                 )
             }
-            TextButton(onClick = onRestore) { Text(stringResource(R.string.trash_restore)) }
+            TextButton(onClick = {
+                haptics.click()
+                onRestore()
+            }) { Text(stringResource(R.string.trash_restore)) }
         }
     }
 }
@@ -562,8 +568,7 @@ private fun refreshTrashedUri(context: Context, uri: Uri, name: String, bytes: L
     val collections = listOf(
         MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
         MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
-        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
-        MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
     )
     val hasSize = bytes > 0L
     for (collection in collections) {

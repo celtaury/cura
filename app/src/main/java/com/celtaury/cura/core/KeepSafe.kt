@@ -14,31 +14,48 @@ object KeepSafe {
     private const val KEY = "protected_uris"
     private const val KEY_META = "meta_"
 
+    private val lock = Any()
+    @Volatile
+    private var cachedSet: Set<String>? = null
+
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun all(context: Context): Set<String> =
-        prefs(context).getStringSet(KEY, emptySet()) ?: emptySet()
+    fun all(context: Context): Set<String> {
+        cachedSet?.let { return it }
+        return synchronized(lock) {
+            cachedSet ?: (prefs(context).getStringSet(KEY, emptySet())?.toSet() ?: emptySet())
+                .also { cachedSet = it }
+        }
+    }
 
     fun contains(context: Context, uri: Uri): Boolean = all(context).contains(uri.toString())
 
     fun add(context: Context, uri: Uri, source: String = "Manual") {
-        val set = all(context).toMutableSet()
-        set.add(uri.toString())
+        val uriStr = uri.toString()
         val now = System.currentTimeMillis()
-        prefs(context).edit()
-            .putStringSet(KEY, set)
-            .putString("$KEY_META${uri}", "$now|$source")
-            .apply()
+        synchronized(lock) {
+            val next = all(context).toMutableSet().apply { add(uriStr) }.toSet()
+            cachedSet = next
+            prefs(context).edit()
+                .putStringSet(KEY, next)
+                .putString("$KEY_META${uri}", "$now|$source")
+                .apply()
+        }
+        PhotoMind.invalidate()
     }
 
     fun remove(context: Context, uri: Uri) {
-        val set = all(context).toMutableSet()
-        set.remove(uri.toString())
-        prefs(context).edit()
-            .putStringSet(KEY, set)
-            .remove("$KEY_META${uri}")
-            .apply()
+        val uriStr = uri.toString()
+        synchronized(lock) {
+            val next = all(context).toMutableSet().apply { remove(uriStr) }.toSet()
+            cachedSet = next
+            prefs(context).edit()
+                .putStringSet(KEY, next)
+                .remove("$KEY_META${uri}")
+                .apply()
+        }
+        PhotoMind.invalidate()
     }
 
     fun sourceOf(context: Context, uri: Uri): String? {

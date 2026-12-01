@@ -1,6 +1,5 @@
 package com.celtaury.cura.core
 
-import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
@@ -23,9 +23,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,18 +37,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.celtaury.cura.R
+import com.celtaury.cura.ui.components.rememberCuraHaptics
+import com.celtaury.cura.ui.theme.CuraDesign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
-import com.celtaury.cura.R
 
 /**
  * In-app bulk delete confirmation (#6): shows exactly what is about to be
@@ -93,6 +95,7 @@ fun rememberConfirmableDelete(
             // set is a K2 type-parameter inference error, caught on device.
             val batch = inFlight.filter { it.uri in gone }
             if (batch.isNotEmpty()) {
+                PhotoMind.invalidate()
                 scope.launch(Dispatchers.IO) {
                     TrashLog.record(
                         context,
@@ -150,6 +153,7 @@ private fun ConfirmDeleteSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val bytes = items.sumOf { it.sizeBytes }
     
 
@@ -239,8 +243,14 @@ private fun ConfirmDeleteSheet(
                 }
                 Spacer(Modifier.height(18.dp))
                 Button(
-                    onClick = onConfirm,
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        haptics.reject()
+                        onConfirm()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(CuraDesign.controlHeight),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = cs.error)
                 ) {
                     Text(
@@ -248,17 +258,13 @@ private fun ConfirmDeleteSheet(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.cd_system_dialog_hint),
-                        fontSize = 11.sp,
-                        color = cs.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = {
+                        haptics.click()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(stringResource(R.string.cd_keep))
                 }
             }

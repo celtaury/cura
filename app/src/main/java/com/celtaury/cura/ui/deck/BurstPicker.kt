@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -25,7 +26,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -35,11 +38,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +60,9 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.celtaury.cura.R
 import com.celtaury.cura.core.MediaItem
+import com.celtaury.cura.ui.components.rememberCuraHaptics
+import com.celtaury.cura.ui.theme.CuraDesign
+import kotlinx.coroutines.flow.drop
 
 /**
  * Batch L: the burst keep-picker. A burst no longer parades its frames past
@@ -87,16 +95,18 @@ internal fun BurstPicker(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     var keepUris by remember(members) {
         mutableStateOf(
             initialKeep.ifEmpty { setOf(members.first().uri.toString()) }
         )
     }
-    // Batch O: full-screen viewer state — -1 = closed, else the member index.
     var previewAt by remember(members) { mutableIntStateOf(-1) }
     fun toggleKeep(m: MediaItem) {
         val uri = m.uri.toString()
-        val next = if (uri in keepUris) keepUris - uri else keepUris + uri
+        val nowKept = uri !in keepUris
+        val next = if (nowKept) keepUris + uri else keepUris - uri
+        haptics.toggle(nowKept)
         keepUris = next
         onKeeps(next)
     }
@@ -133,12 +143,11 @@ internal fun BurstPicker(
                                 color = if (kept) cs.primary else cs.outlineVariant,
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            // Batch O: tap = SEE the photo full-size (the whole
-                            // point of this sheet is choosing, and choosing
-                            // needs looking); long-press keeps the old
-                            // flip-keep gesture for fast triage.
                             .combinedClickable(
-                                onClick = { previewAt = at },
+                                onClick = {
+                                    haptics.click()
+                                    previewAt = at
+                                },
                                 onLongClick = { toggleKeep(m) }
                             )
                     ) {
@@ -148,18 +157,23 @@ internal fun BurstPicker(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                        // the judge chip — corner badge flips keep ⇄ delete
-                        Text(
-                            if (kept) "✓" else "🗑",
-                            fontSize = 16.sp,
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(6.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
-                                .background(if (kept) cs.primary else cs.scrim.copy(alpha = 0.55f))
-                                .clickable { toggleKeep(m) }
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
+                                .background(if (kept) cs.primary else cs.scrim.copy(alpha = 0.62f))
+                                .clickable { toggleKeep(m) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (kept) Icons.Default.Check else Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -171,15 +185,22 @@ internal fun BurstPicker(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = {
+                        haptics.click()
+                        onDismiss()
+                    },
+                    shape = CircleShape
+                ) {
                     Text(stringResource(R.string.common_cancel))
                 }
                 Button(
                     onClick = {
+                        haptics.confirm()
                         onConfirm(members.filter { it.uri.toString() in keepUris })
                     },
-                    modifier = Modifier.weight(1f).height(50.dp),
-                    shape = MaterialTheme.shapes.large
+                    modifier = Modifier.weight(1f).height(CuraDesign.controlHeight),
+                    shape = CircleShape
                 ) {
                     Text(
                         stringResource(
@@ -220,11 +241,16 @@ private fun BurstPreviewDialog(
     onToggleKeep: (MediaItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val pagerState = rememberPagerState(
         initialPage = initialIndex,
         pageCount = { members.size }
     )
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .drop(1)
+            .collect { haptics.tick() }
+    }
     val current = members[pagerState.currentPage.coerceIn(0, members.lastIndex)]
     val kept = current.uri.toString() in keepUris
 
@@ -281,7 +307,10 @@ private fun BurstPreviewDialog(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = {
+                            haptics.click()
+                            onDismiss()
+                        },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.15f))
@@ -294,7 +323,6 @@ private fun BurstPreviewDialog(
                     }
                 }
 
-                // ── the frames, full-size, paged ──
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier
@@ -317,7 +345,6 @@ private fun BurstPreviewDialog(
                 }
 
                 Spacer(Modifier.height(16.dp))
-                // ── the verdict chip for the photo ON SCREEN ──
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -334,7 +361,10 @@ private fun BurstPreviewDialog(
                         label = stringResource(R.string.prev_burst_done),
                         active = false,
                         activeColor = Color(0xFF666666),
-                        onClick = onDismiss
+                        onClick = {
+                            haptics.click()
+                            onDismiss()
+                        }
                     )
                 }
                 Text(

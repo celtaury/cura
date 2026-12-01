@@ -5,8 +5,20 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Size
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -58,24 +70,39 @@ object PhotoMind {
     private val BURST_TAIL = Regex("^(.+?)[-_](\\d{1,3})$")
     private val BURST_MARK = Regex("burst", RegexOption.IGNORE_CASE)
 
-    // Batch M — signal 4: look-alike chains. The same subject shot minutes
-    // apart, in ANY folder: a 256-bit dHash per frame (cheap ~64px decode,
-    // cached) fuses series that neither burst naming nor a ≤2 s camera-folder
-    // window can catch. Chain rule (Batch N): every hop needs EXIF-accurate
-    // times on both ends, ≤[LOOKALIKE_GAP_SEC] from the previous frame, and
-    // ≤[LOOKALIKE_BITS] bits from BOTH the run's ANCHOR (first frame) and the
-    // previous frame; [BURST_MIN_GROUP] frames make a burst,
-    // [LOOKALIKE_MAX_GROUP] is the fuse.
-    private const val LOOKALIKE_GAP_SEC = 300L           // minutes apart — one hop, not a whole evening
-    private const val LOOKALIKE_MIN_BYTES = 50_000L      // icons/stickers stay out
-    private const val LOOKALIKE_BITS = 28                // of 256 — ~11%, the classic dHash "same scene" band
-    private const val LOOKALIKE_BUDGET_MS = 3500L        // decode wall-clock cap
-    private const val LOOKALIKE_MAX_GROUP = 12           // Batch N fuse: a longer chain is a mood, not a burst — dissolve it
+    // Batch M — signal 4: look-alike chains.
+    private const val LOOKALIKE_GAP_SEC = 300L
+    private const val LOOKALIKE_MIN_BYTES = 50_000L
+    private const val LOOKALIKE_BITS = 28
+    private const val LOOKALIKE_BUDGET_MS = 3500L
+    private const val LOOKALIKE_MAX_GROUP = 12
+    private const val LEGACY_CACHE_TTL_MS = 15_000L
 
     /** dHash cache — "id|size" so edited files re-hash. Shared deck ⇄ scan. */
     private val hashCache = ConcurrentHashMap<String, LongArray>()
 
     private val CAMERA_MIMES = setOf("image/jpeg", "image/heic", "image/heif", "image/webp")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val workerDispatcher = Dispatchers.IO.limitedParallelism(4)
+    private val bgScope = CoroutineScope(SupervisorJob() + workerDispatcher)
+    private val scanMutex = Mutex()
+
+    private data class CachedFamilies(
+        val signature: String,
+        val generation: Long,
+        val families: PhotoFamilies,
+        val createdAtMs: Long
+    )
+
+    @Volatile
+    private var cacheGeneration = 0L
+
+    @Volatile
+    private var cachedFamilies: CachedFamilies? = null
+    private var inFlightScan: Deferred<PhotoFamilies>? = null
+    private var inFlightSig: String? = null
+    private var inFlightGen: Long = -1L
 
     /** What the pixels said about one image. Content-only — family rules decide. */
     private data class Verdict(
@@ -98,11 +125,95 @@ object PhotoMind {
     // verdict cache — "id|size" so edited/replaced files re-analyze
     private val cache = ConcurrentHashMap<String, Verdict>()
 
+    fun invalidate() {
+        cacheGeneration += 1L
+        cachedFamilies = null
+    }
+
+    private fun cacheSignature(context: Context): String {
+        val mediaVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL) }.getOrDefault("")
+        } else {
+            ""
+        }
+        val kept = KeepSafe.all(context)
+        val cleans = SavedStats.cleanSessions(context)
+        return "$mediaVersion|${kept.size}:${kept.hashCode()}|$cleans"
+    }
+
+    private fun isCacheValid(entry: CachedFamilies?, sig: String): Boolean {
+        if (entry == null) return false
+        if (entry.generation != cacheGeneration || entry.signature != sig) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            if (System.currentTimeMillis() - entry.createdAtMs > LEGACY_CACHE_TTL_MS) return false
+        }
+        return true
+    }
+
+    /**
+     * Gentle background pre-warming (e.g. from Dashboard after initial paint).
+     * Shares single-flight work with [scan] so navigating to Suggest awaits it
+     * instead of duplicating scans.
+     */
+    suspend fun warmUp(context: Context) {
+        runCatching { scan(context.applicationContext) }
+    }
+
+    /**
+     * Fast burst group lookup for restoring saved Suggest sessions: reuses
+     * already-cached [PhotoFamilies] if valid instead of rescanning the gallery.
+     */
+    suspend fun burstGroupsForRestore(context: Context): List<List<MediaItem>> {
+        val sig = cacheSignature(context)
+        cachedFamilies?.takeIf { isCacheValid(it, sig) }?.let { cached ->
+            return cached.families.burstGroupsFull
+        }
+        val inventory = Scanner.imageInventory(context)
+        return burstGroupsOf(context, inventory)
+    }
+
     /**
      * One full pass over the gallery. Burst grouping first (free), then the
      * shared pixel pass for everything the burst logic left unclaimed.
+     * Single-flight + result-cached so repeat opens are instant.
      */
     suspend fun scan(context: Context): PhotoFamilies = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val sig = cacheSignature(appContext)
+        cachedFamilies?.takeIf { isCacheValid(it, sig) }?.let { return@withContext it.families }
+
+        var launchGen = cacheGeneration
+        val deferred = scanMutex.withLock {
+            cachedFamilies?.takeIf { isCacheValid(it, sig) }?.let { return@withContext it.families }
+            val gen = cacheGeneration
+            val active = inFlightScan
+            if (active != null && active.isActive && inFlightSig == sig && inFlightGen == gen) {
+                launchGen = gen
+                active
+            } else {
+                launchGen = gen
+                bgScope.async { computeFamilies(appContext) }.also {
+                    inFlightScan = it
+                    inFlightSig = sig
+                    inFlightGen = gen
+                }
+            }
+        }
+
+        val result = deferred.await()
+        scanMutex.withLock {
+            if (inFlightScan === deferred) {
+                inFlightScan = null
+                inFlightSig = null
+            }
+            if (launchGen == cacheGeneration) {
+                cachedFamilies = CachedFamilies(sig, launchGen, result, System.currentTimeMillis())
+            }
+        }
+        result
+    }
+
+    private suspend fun computeFamilies(context: Context): PhotoFamilies {
         val all = Scanner.imageInventory(context)
 
         // ── 1. burst groups — naming rules + Batch M look-alike chains ──
@@ -117,7 +228,6 @@ object PhotoMind {
             for (member in group) {
                 if (member.uri == cover.uri) continue
                 val key = member.uri.toString()
-                // a look-alike chain can overlap a named burst — claim once
                 if (key in extrasSeen) continue
                 extrasSeen += key
                 claimed += key
@@ -126,7 +236,7 @@ object PhotoMind {
         }
 
         // ── 2. shared pixel pass (oldest first — old junk leads) ────
-        if (cache.size > 4096) cache.clear()   // crude but effective eviction
+        if (cache.size > 4096) cache.clear()
         val candidates = all.asSequence()
             .filter { it.uri.toString() !in claimed }
             .filter { it.sizeBytes >= MIN_ANALYZE_BYTES && it.sizeBytes <= MAX_FILE_BYTES }
@@ -134,16 +244,32 @@ object PhotoMind {
             .take(MAX_ANALYZE)
             .toList()
 
+        val deadline = System.currentTimeMillis() + BUDGET_MS
+        val uncached = candidates.filter { !cache.containsKey("${it.id}|${it.sizeBytes}") }
+        if (uncached.isNotEmpty()) {
+            coroutineScope {
+                val sem = Semaphore(4)
+                uncached.map { item ->
+                    async(workerDispatcher) {
+                        if (System.currentTimeMillis() > deadline) return@async
+                        sem.withPermit {
+                            if (System.currentTimeMillis() <= deadline) {
+                                cache.getOrPut("${item.id}|${item.sizeBytes}") {
+                                    analyze(context, item.uri) ?: Verdict()
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
         val blurry = mutableListOf<MediaItem>()
         val boringShots = mutableListOf<MediaItem>()
         val documents = mutableListOf<MediaItem>()
-        val deadline = System.currentTimeMillis() + BUDGET_MS
 
         for (item in candidates) {
-            if (System.currentTimeMillis() > deadline) break
-            val verdict = cache.getOrPut("${item.id}|${item.sizeBytes}") {
-                analyze(context, item.uri) ?: Verdict()
-            }
+            val verdict = cache["${item.id}|${item.sizeBytes}"] ?: continue
             val shot = Scanner.isScreenshotLike(item)
             if (verdict.blurry && !shot && looksLikeCameraPhoto(item) &&
                 item.sizeBytes >= BLURRY_MIN_BYTES
@@ -167,23 +293,11 @@ object PhotoMind {
             }
         }
 
-        PhotoFamilies(burstExtras, blurry, boringShots, documents, groups)
+        return PhotoFamilies(burstExtras, blurry, boringShots, documents, groups)
     }
 
     // ── burst grouping ───────────────────────────────────────────────
 
-    /**
-     * Public burst grouping for the gallery deck (Batch H): the same
-     * detection the Suggest engine uses, exposed so the deck can judge a
-     * whole burst with one swipe. Only still photos group — screenshots and
-     * videos keep their individual cards. Batch K: overlapping detections
-     * are resolved by first claim (largest group wins) so a file can never
-     * sit in two bursts — that used to corrupt the group-judge index.
-     *
-     * Batch M: suspend + context — look-alike chains decode tiny thumbnails,
-     * so this now runs on IO (the deck computes it inside its load effect)
-     * and shares the dHash cache with the scan pass.
-     */
     suspend fun burstGroupsOf(
         context: Context,
         items: List<MediaItem>
@@ -202,49 +316,17 @@ object PhotoMind {
         out
     }
 
-    /**
-     * Burst detection, four signals (Batch K rewrote #3, Batch M added #4):
-     *  1. explicit burst naming — Google Camera writes "…_BURST004" (plus a
-     *     "…_BURST_COVER" keeper frame);
-     *  2. numeric-tail naming — ≥[BURST_MIN_GROUP] same-folder files sharing
-     *     a base name with a short numeric tail, all within the window.
-     *  3. time-gap clustering — the reason the user kept seeing ungrouped
-     *     bursts: modern cameras name frames however they like (Pixel
-     *     "PXL_…jpg", Samsung date-time names, editors that rewrite names on
-     *     export), so rules 1–2 only ever caught one vendor. Real burst
-     *     frames share physics: same camera folder, consecutive capture
-     *     times ≤[BURST_GAP_SEC] apart. ≥[BURST_MIN_GROUP] such frames in a
-     *     chain = one burst. Restricted to camera folders (DCIM/Camera) so a
-     *     batch of WhatsApp/Telegram downloads — which share one DATE_ADDED
-     *     instant — can never fuse into a fake mega-burst. Batch N: only
-     *     files with EXIF-accurate capture times chain — a noon filename
-     *     stamp (remasters, exports) fakes gap-0 across a whole day.
-     *  4. look-alike chains (Batch M, Batch N) — the user's actual bursts
-     *     are series of the SAME subject, shot minutes apart, in any folder.
-     *     Every frame gets a 256-bit dHash (cached, budget-capped); frames
-     *     chain while each hop has EXIF-accurate times on both ends, sits
-     *     ≤[LOOKALIKE_GAP_SEC] from the previous frame, and stays
-     *     ≤[LOOKALIKE_BITS] bits from BOTH the run's ANCHOR and the previous
-     *     frame. The anatomy of the old 180-photo "burst": no EXIF → noon
-     *     stamps → gap-0 forever; a 9×9/64-bit hash that called every
-     *     "bright subject, dark surround" the same scene; and no size cap.
-     *     Now ≥[BURST_MIN_GROUP] frames group and anything past
-     *     [LOOKALIKE_MAX_GROUP] dissolves — better to miss a series than to
-     *     swallow the trip.
-     * Screenshots stay out — they have their own families.
-     */
-    private fun burstGroups(all: List<MediaItem>, context: Context): List<List<MediaItem>> {
+    private suspend fun burstGroups(all: List<MediaItem>, context: Context): List<List<MediaItem>> {
         val photos = all.filter { !Scanner.isScreenshotLike(it) }
         val groups = mutableListOf<List<MediaItem>>()
-        for ((folder, files) in photos.groupBy { it.path.substringBeforeLast('/') }) {
+        val folders = photos.groupBy { it.path.substringBeforeLast('/') }
+        for ((folder, files) in folders) {
             // 1. explicit BURST marks
             val marked = files.filter { BURST_MARK.containsMatchIn(it.displayName) }
             for ((_, run) in marked.groupBy { baseOfBurstName(it.displayName) }) {
                 if (run.size >= BURST_MIN_GROUP) groups += run
             }
-            // 2. numeric tails within one moment — the moment is CAPTURE
-            // time (Batch I): a bulk-migrated library shares one DATE_ADDED
-            // instant, which once fused separate shots into mega-bursts
+            // 2. numeric tails within one moment
             val tailed = files.filter { !BURST_MARK.containsMatchIn(it.displayName) }
                 .mapNotNull { f ->
                     val stem = f.displayName.substringBeforeLast('.', f.displayName)
@@ -264,10 +346,6 @@ object PhotoMind {
                     run = mutableListOf()
                 }
                 for (f in files.sortedBy { Scanner.captureSecOf(it) }) {
-                    // Batch N: no EXIF date-taken = fake gap-0 chains — a
-                    // noon filename stamp makes a whole DAY gap-0, and
-                    // DATE_ADDED can be one bulk-copy instant. Real camera
-                    // bursts always carry EXIF, so nothing real is lost.
                     if (!Scanner.captureSecIsFine(f)) continue
                     if (run.isEmpty()) {
                         run += f
@@ -285,29 +363,41 @@ object PhotoMind {
             }
         }
 
-        // ── 4. look-alike chains (Batch M) — any folder, minutes apart ──
-        // Batch N hardening — the anatomy of the 180-photo mega-burst:
-        //  a. fake capture times: no EXIF + a date-only filename stamps every
-        //     file of that DAY at noon, so the ≤300 s gate never fired and the
-        //     whole evening looked like one instant. Chaining now requires
-        //     EXIF-accurate times on BOTH ends of every hop.
-        //  b. the 9×9/64-bit dHash read "bright subject centred, dark
-        //     surround" as the same scene. Now 16×16/256-bit, and a hop must
-        //     stay within [LOOKALIKE_BITS] of the ANCHOR and the previous
-        //     frame — composition-alikes don't chain.
-        //  c. no size fuse: a chain ran until the folder ended. A run past
-        //     [LOOKALIKE_MAX_GROUP] frames is a mood, not a burst — it
-        //     dissolves, nothing groups or gets claimed. Better to miss a
-        //     series than to swallow the trip.
+        // ── 4. look-alike chains (Batch M/N) — parallelized thumbnail dHash ──
         val hashDeadline = System.currentTimeMillis() + LOOKALIKE_BUDGET_MS
-        for ((_, files) in photos.groupBy { it.path.substringBeforeLast('/') }) {
+        val toHash = folders.values
+            .flatten()
+            .filter {
+                Scanner.captureSecIsFine(it) &&
+                    it.sizeBytes >= LOOKALIKE_MIN_BYTES &&
+                    it.mime.startsWith("image/") &&
+                    !hashCache.containsKey("${it.id}|${it.sizeBytes}")
+            }
+            .sortedBy { Scanner.captureSecOf(it) }
+
+        if (toHash.isNotEmpty()) {
+            coroutineScope {
+                val sem = Semaphore(4)
+                toHash.map { f ->
+                    async(workerDispatcher) {
+                        if (System.currentTimeMillis() > hashDeadline) return@async
+                        sem.withPermit {
+                            if (System.currentTimeMillis() <= hashDeadline) {
+                                dHashOf(context, f)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        for ((_, files) in folders) {
             val hashed = mutableListOf<Pair<MediaItem, LongArray>>()
             for (f in files.sortedBy { Scanner.captureSecOf(it) }) {
-                if (System.currentTimeMillis() > hashDeadline) break
                 if (!Scanner.captureSecIsFine(f)) continue
                 if (f.sizeBytes < LOOKALIKE_MIN_BYTES) continue
                 if (!f.mime.startsWith("image/")) continue
-                val h = dHashOf(context, f) ?: continue
+                val h = hashCache["${f.id}|${f.sizeBytes}"] ?: continue
                 hashed += f to h
             }
             var run = mutableListOf<Pair<MediaItem, LongArray>>()
@@ -345,18 +435,6 @@ object PhotoMind {
         return if (cut > 0) stem.substring(0, cut) else stem
     }
 
-    /**
-     * 256-bit difference hash (dHash) of the shared ~128px decode — "do these
-     * two photos show the same scene" with zero ML. Reads a 17×16 luminance
-     * grid left-to-right; each bit says whether a pixel is brighter than its
-     * right neighbour — 16 bits per row × 16 rows ride in four lanes.
-     *
-     * Batch N: was 9×9/64-bit — so coarse that any "bright subject centred,
-     * dark surround" composition looked alike, which is how one folder fused
-     * into a 180-photo burst. 16×16 keeps genuine same-scene series in and
-     * pushes composition-alike strangers out. Cached per "id|size"; null =
-     * undecodable file.
-     */
     private fun dHashOf(context: Context, item: MediaItem): LongArray? {
         val key = "${item.id}|${item.sizeBytes}"
         hashCache[key]?.let { return it }
@@ -402,13 +480,6 @@ object PhotoMind {
             n.endsWith(".heic") || n.endsWith(".webp")
     }
 
-    /**
-     * Decode once at thumbnail size; every metric shares the same pixels:
-     *  - Laplacian variance (4-neighbour) — the classic cheap sharpness score;
-     *  - dominant 12-bit colour bucket share — plain frames are 80%+ one bucket;
-     *  - mean saturation/value + text-like edge share — paper is colourless,
-     *    bright, and full of small high-contrast strokes.
-     */
     private fun analyze(context: Context, uri: Uri): Verdict? {
         val bmp = decodeThumb(context, uri) ?: return null
         val w = bmp.width
@@ -470,8 +541,37 @@ object PhotoMind {
         )
     }
 
-    /** Thumbnail decode via ContentResolver; any failure just means "no verdict". */
+    /**
+     * Thumbnail decode: prefers MediaStore's cached thumbnail via `loadThumbnail`
+     * on Android 10+ (single IPC call, OS-cached) with software copy when
+     * returned as HARDWARE, falling back to two-pass [BitmapFactory].
+     */
     private fun decodeThumb(context: Context, uri: Uri): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val thumb = try {
+                context.contentResolver.loadThumbnail(uri, Size(THUMB, THUMB), null)
+            } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+            if (thumb != null) {
+                if (thumb.config == Bitmap.Config.HARDWARE) {
+                    val soft = try {
+                        thumb.copy(Bitmap.Config.ARGB_8888, false)
+                    } catch (_: Exception) {
+                        null
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    }
+                    thumb.recycle()
+                    if (soft != null) return soft
+                } else {
+                    return thumb
+                }
+            }
+        }
+
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {

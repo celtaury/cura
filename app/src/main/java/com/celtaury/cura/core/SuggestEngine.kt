@@ -2,6 +2,8 @@ package com.celtaury.cura.core
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import com.celtaury.cura.R
 
@@ -27,6 +29,14 @@ object SuggestEngine {
 
     const val SESSION_SIZE = 10
     private const val MAX_PER_FAMILY = 4
+
+    private data class SessionScanResults(
+        val dupes: List<MediaItem>,
+        val mind: PhotoMind.PhotoFamilies,
+        val shots: List<MediaItem>,
+        val apks: List<MediaItem>,
+        val oldMedia: List<MediaItem>
+    )
 
     data class Suggestion(
         val item: MediaItem,
@@ -98,26 +108,32 @@ object SuggestEngine {
             return uri !in judged && !KeepSafe.contains(context, item.uri)
         }
 
-        // one pool, each source arguing with its own reason.
-        // Batch K: the "Empty file" family is gone — zero-byte files turned
-        // out to be impossible to actually delete through MediaStore on many
-        // devices (the system dialog silently failed), so the whole feature
-        // was retired instead of shipping a dead end.
+        // Run all five scans concurrently — preserves exact pool insertion order
+        // afterwards so stable sort tie-breaking stays 100% deterministic.
+        val (dupes, mind, shots, apks, oldMedia) = coroutineScope {
+            val dupesDef = async { Scanner.duplicateImages(context) }
+            val mindDef = async { PhotoMind.scan(context) }
+            val shotsDef = async { Scanner.oldScreenshots(context, minAgeDays = 30) }
+            val apksDef = async { Scanner.apkFiles(context) }
+            val oldDef = async { Scanner.oldMedia(context, minAgeDays = 60) }
+            SessionScanResults(
+                dupes = dupesDef.await(),
+                mind = mindDef.await(),
+                shots = shotsDef.await(),
+                apks = apksDef.await(),
+                oldMedia = oldDef.await()
+            )
+        }
+
         val pool = mutableListOf<Suggestion>()
 
-        Scanner.duplicateImages(context).filter(::viable).forEach {
+        dupes.filter(::viable).forEach {
             pool += Suggestion(it, "Duplicate", reasonFor(context, it, "Duplicate"), 5)
         }
         // Batch E — the photo mind's four verdicts. Insertion order matters:
         // the pool is sorted by score with a STABLE sort, so equal-score ties
         // resolve to whichever family was added first. "Plain screenshot" is
         // added before "Old screenshot" for exactly that reason.
-        val mind = PhotoMind.scan(context)
-        // Batch M: ONE card per burst, not one per extra — the card's photo
-        // is the group's most-deletable extra, and the full group (cover
-        // included) rides along so the deck can judge or hand-pick every
-        // frame as a single decision. Fallback keeps the flat extras if the
-        // engine ever returns groups without members.
         if (mind.burstGroupsFull.isEmpty()) {
             mind.burstExtras.filter(::viable).forEach {
                 pool += Suggestion(it, "Burst extra", reasonFor(context, it, "Burst extra"), 5)
@@ -136,16 +152,16 @@ object SuggestEngine {
         mind.boringShots.filter(::viable).forEach {
             pool += Suggestion(it, "Plain screenshot", reasonFor(context, it, "Plain screenshot"), 4)
         }
-        Scanner.oldScreenshots(context, minAgeDays = 30).filter(::viable).forEach {
+        shots.filter(::viable).forEach {
             pool += Suggestion(it, "Old screenshot", reasonFor(context, it, "Old screenshot"), 4)
         }
-        Scanner.apkFiles(context).filter(::viable).forEach {
+        apks.filter(::viable).forEach {
             pool += Suggestion(it, "Stray installer", reasonFor(context, it, "Stray installer"), 4)
         }
         mind.documents.filter(::viable).forEach {
             pool += Suggestion(it, "Scanned document", reasonFor(context, it, "Scanned document"), 3)
         }
-        Scanner.oldMedia(context, minAgeDays = 60).filter(::viable).forEach {
+        oldMedia.filter(::viable).forEach {
             pool += Suggestion(it, "Old photo", reasonFor(context, it, "Old photo"), 3)
         }
 

@@ -20,19 +20,29 @@ import android.content.Context
 object SuggestPrefs {
 
     private const val PREFS = "cura_suggest"
+    private val lock = Any()
+    @Volatile
+    private var cachedJudged: Set<String>? = null
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     // ── judged ───────────────────────────────────────────────────────
 
-    fun judged(context: Context): Set<String> =
-        prefs(context).getStringSet("judged", emptySet()) ?: emptySet()
+    fun judged(context: Context): Set<String> {
+        cachedJudged?.let { return it }
+        return synchronized(lock) {
+            cachedJudged ?: (prefs(context).getStringSet("judged", emptySet())?.toSet() ?: emptySet())
+                .also { cachedJudged = it }
+        }
+    }
 
     fun markJudged(context: Context, uri: String) {
-        val updated = judged(context).toMutableSet()
-        updated += uri
-        prefs(context).edit().putStringSet("judged", updated).apply()
+        synchronized(lock) {
+            val updated = judged(context).toMutableSet().apply { add(uri) }.toSet()
+            cachedJudged = updated
+            prefs(context).edit().putStringSet("judged", updated).apply()
+        }
     }
 
     /**
@@ -40,9 +50,11 @@ object SuggestPrefs {
      * device, so it must stay eligible for future suggestions.
      */
     fun unjudge(context: Context, uri: String) {
-        val updated = judged(context).toMutableSet()
-        updated -= uri
-        prefs(context).edit().putStringSet("judged", updated).apply()
+        synchronized(lock) {
+            val updated = judged(context).toMutableSet().apply { remove(uri) }.toSet()
+            cachedJudged = updated
+            prefs(context).edit().putStringSet("judged", updated).apply()
+        }
     }
 
     // ── skipped ("uri\tcount" per line) ──────────────────────────────

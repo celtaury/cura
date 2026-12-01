@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,16 +24,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -40,13 +42,12 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,10 +56,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +68,7 @@ import com.celtaury.cura.core.KeepSafe
 import com.celtaury.cura.core.MediaItem
 import com.celtaury.cura.core.PermissionGate
 import com.celtaury.cura.core.PhotoMind
+import com.celtaury.cura.core.RemindersPrefs
 import com.celtaury.cura.core.SavedStats
 import com.celtaury.cura.core.Scanner
 import com.celtaury.cura.core.SuggestEngine
@@ -76,18 +77,26 @@ import com.celtaury.cura.core.SuggestionEngine
 import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.relativeDays
 import com.celtaury.cura.core.rememberConfirmableDelete
-import com.celtaury.cura.core.RemindersPrefs
+import com.celtaury.cura.ui.components.CuraLoadingState
+import com.celtaury.cura.ui.components.CuraMediaThumb
+import com.celtaury.cura.ui.components.CuraStatusState
+import com.celtaury.cura.ui.components.CuraTopBar
+import com.celtaury.cura.ui.components.curaCardBorder
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import com.celtaury.cura.ui.deck.BurstPicker
 import com.celtaury.cura.ui.deck.DeckCard
-import com.celtaury.cura.ui.deck.SwipeActionItem
+import com.celtaury.cura.ui.deck.DeckGlowState
+import com.celtaury.cura.ui.deck.DeckPurgePill
+import com.celtaury.cura.ui.deck.DeckRoundAction
+import com.celtaury.cura.ui.deck.DeckSideGlow
 import com.celtaury.cura.ui.deck.SummaryPhase
+import com.celtaury.cura.ui.deck.SwipeActionItem
 import com.celtaury.cura.ui.deck.ViewModeToggle
 import com.celtaury.cura.ui.preview.MediaPreviewDialog
+import com.celtaury.cura.ui.theme.CuraDesign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.res.stringResource
-import coil.compose.AsyncImage
 
 /**
  * Suggested for you — the reason-first deck (overhaul round 1).
@@ -150,6 +159,7 @@ fun SuggestScreen(onBack: () -> Unit) {
 private fun SuggestContent(onBack: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
 
@@ -162,15 +172,13 @@ private fun SuggestContent(onBack: () -> Unit) {
     var sessionSaved by remember { mutableStateOf(0L) }
     var allTimeSaved by remember { mutableStateOf(0L) }
     var previewItem by remember { mutableStateOf<MediaItem?>(null) }
-    // Batch M: the burst group currently open in the keep-picker (null = closed).
     var pickingBurst by remember { mutableStateOf<List<MediaItem>?>(null) }
-    // List ⇄ deck view (Batch H): the Suggest deal can be judged as rows.
+    var autoOpenedBurstUri by remember { mutableStateOf<String?>(null) }
+    val burstKeepPrefs = remember { mutableStateMapOf<String, Set<String>>() }
     var deckView by remember { mutableStateOf(DeckPrefs.isDeck(context, DECK_ID)) }
 
     // ── load: restore the resting session, else deal a fresh one ──
     LaunchedEffect(Unit) {
-        // v2 one-shot: a pre-update resting session would keep dealing the
-        // old ten cards and mask the new photo-mind families — clear it once.
         SuggestPrefs.ensureEngineFresh(context, 2)
         val seed = SuggestEngine.Session.consume()
         val saved = SuggestPrefs.savedCards(context)
@@ -183,13 +191,9 @@ private fun SuggestContent(onBack: () -> Unit) {
                 if (KeepSafe.contains(context, item.uri)) return@mapNotNull null
                 SuggestEngine.Suggestion(item, tag, SuggestEngine.reasonFor(context, item, tag), 0)
             }
-            // Batch M: burst cards persist as (id, tag) only — re-attach the
-            // member list from a fresh grouping so a resumed session still
-            // judges (or hand-picks) the whole burst as ONE card.
             if (restored.any { it.tag == "Burst extra" }) {
-                val inventory = Scanner.imageInventory(context)
                 val byUri = HashMap<String, List<MediaItem>>()
-                for (g in PhotoMind.burstGroupsOf(context, inventory)) {
+                for (g in PhotoMind.burstGroupsForRestore(context)) {
                     for (m in g) byUri[m.uri.toString()] = g
                 }
                 restored = restored.map { s ->
@@ -214,9 +218,8 @@ private fun SuggestContent(onBack: () -> Unit) {
                 else -> "deck"
             }
         } else {
-            // a tile promise outranks the resting session (trade-off, round 1:
-            // a pending queue from the resting session is cleared with it)
             dealFresh(context, seed) { fresh ->
+                autoOpenedBurstUri = null
                 cards = fresh
                 queue = emptyList()
                 index = 0
@@ -224,6 +227,17 @@ private fun SuggestContent(onBack: () -> Unit) {
                 resumedAt = -1
                 phase = if (fresh.isEmpty()) "empty" else "deck"
             }
+        }
+    }
+
+    // Auto-open burst picker whenever Suggest deck mode lands on a burst group card.
+    val currentDeckCard = cards.getOrNull(index)
+    LaunchedEffect(phase, deckView, index, currentDeckCard?.item?.uri, currentDeckCard?.group?.size) {
+        val cur = currentDeckCard
+        val uriKey = cur?.item?.uri?.toString()
+        if (phase == "deck" && deckView && cur != null && cur.group.size > 1 && pickingBurst == null && autoOpenedBurstUri != uriKey) {
+            autoOpenedBurstUri = uriKey
+            pickingBurst = cur.group
         }
     }
 
@@ -346,14 +360,16 @@ private fun SuggestContent(onBack: () -> Unit) {
         // each member to its own side of the picker's split.
         val members = last.group.ifEmpty { listOf(last.item) }
         if (last.repCard != null && last.repIndex >= 0) {
-            // Batch M hotfix: a picker verdict removed the rep card in place
-            // — slot it back exactly where it sat and resume AFTER it.
             val at = last.repIndex.coerceIn(0, cards.size)
             val card = last.repCard
             cards = cards.toMutableList().apply { add(at, card) }
-            index = (at + 1).coerceAtMost(cards.size)
+            index = at
+            autoOpenedBurstUri = card.item.uri.toString()
         } else {
-            index -= 1
+            index = (index - 1).coerceAtLeast(0)
+            cards.getOrNull(index)?.takeIf { it.group.size > 1 }?.let {
+                autoOpenedBurstUri = it.item.uri.toString()
+            }
         }
         unbury(members)
         if (last.action == "mixed") {
@@ -409,11 +425,10 @@ private fun SuggestContent(onBack: () -> Unit) {
             repCard = rep, repIndex = repIndex
         )
         if (rep != null) cards = cards.filterNot { it.item.uri == rep.item.uri }
-        // a card removed AHEAD of the deck pointer shifts the deal left —
-        // keep the pointer on the same next card
         if (repIndex in 0 until index) index -= 1
         persist()
         pickingBurst = null
+        burstKeepPrefs.remove(members.first().uri.toString())
         phase = if (index >= cards.size) {
             if (queue.isNotEmpty()) "summary" else "empty"
         } else "deck"
@@ -464,9 +479,9 @@ private fun SuggestContent(onBack: () -> Unit) {
     /** Deal a fresh 10 — keeps freed-total for the visit, like a new round. */
     fun dealMore() {
         scope.launch {
-            // clear BEFORE dealing — dealFresh writes the new session
             SuggestPrefs.clearSession(context)
             DeckPrefs.clear(context, DECK_ID)
+            autoOpenedBurstUri = null
             dealFresh(context, null) { fresh ->
                 if (fresh.isEmpty()) {
                     scope.launch {
@@ -490,39 +505,20 @@ private fun SuggestContent(onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
             Column {
-                TopAppBar(
-                    title = {
-                        Column {
-                            // Batch K (user ask): the title always says
-                            // "Suggested" — the REASON belongs in the
-                            // subtitle, where it reads as context, not as
-                            // a screen name that keeps changing.
-                            Text(stringResource(R.string.sug_title), fontWeight = FontWeight.Bold)
-                            val currentCard = cards.getOrNull(index)
-                            val why = if (phase == "deck") currentCard?.let { s ->
-                                tagLabelRes(s.tag).takeIf { it != 0 }
-                                    ?.let { stringResource(it) } ?: s.tag
-                            } else null
-                            Text(
-                                why ?: stringResource(R.string.sug_sub),
-                                fontSize = 12.sp,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back_cd))
-                        }
-                    },
+                val currentCard = cards.getOrNull(index)
+                val why = if (phase == "deck") currentCard?.let { s ->
+                    tagLabelRes(s.tag).takeIf { it != 0 }
+                        ?.let { stringResource(it) } ?: s.tag
+                } else null
+                CuraTopBar(
+                    title = stringResource(R.string.sug_title),
+                    subtitle = why ?: stringResource(R.string.sug_sub),
+                    onBack = onBack,
                     actions = {
                         if (phase == "deck") {
                             ViewModeToggle(route = DECK_ID) { deckView = it }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background)
+                    }
                 )
                 if (phase == "deck" && cards.isNotEmpty()) {
                     Row(
@@ -552,44 +548,23 @@ private fun SuggestContent(onBack: () -> Unit) {
         }
     ) { padding ->
         when (phase) {
-            "loading" -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(56.dp), color = cs.primary)
-                Spacer(Modifier.height(14.dp))
-                Text(stringResource(R.string.sug_loading), color = cs.onSurfaceVariant)
-            }
+            "loading" -> CuraLoadingState(
+                message = stringResource(R.string.sug_loading),
+                modifier = Modifier.padding(padding)
+            )
 
-            "empty" -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("🌿", fontSize = 52.sp)
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    if (sessionSaved > 0L) stringResource(R.string.common_deck_cleared) else stringResource(R.string.common_all_clean),
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Text(
-                    stringResource(R.string.common_nothing_left),
-                    color = cs.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(20.dp))
-                Button(
-                    onClick = { dealMore() },
-                    shape = MaterialTheme.shapes.large
-                ) { Text(stringResource(R.string.sug_more), fontWeight = FontWeight.Bold) }
-                TextButton(onClick = onBack) { Text(stringResource(R.string.common_back_home)) }
-            }
+            "empty" -> CuraStatusState(
+                icon = Icons.Default.CheckCircle,
+                title = if (sessionSaved > 0L) stringResource(R.string.common_deck_cleared) else stringResource(R.string.common_all_clean),
+                subtitle = stringResource(R.string.common_nothing_left),
+                modifier = Modifier.padding(padding),
+                primaryLabel = stringResource(R.string.sug_more),
+                onPrimaryClick = { dealMore() },
+                secondaryLabel = stringResource(R.string.common_back_home),
+                onSecondaryClick = onBack
+            )
 
             "deck" -> if (deckView) {
-                // H fix: full scaffold padding — the deck must measure only
-                // the visible area between top bar and buttons (same fix as
-                // the shared deck; here the phase had NO padding at all).
                 Box(modifier = Modifier.padding(padding)) {
                     DeckPhase(
                         cards = cards,
@@ -618,11 +593,13 @@ private fun SuggestContent(onBack: () -> Unit) {
                 }
             }
 
-            "summary" -> SummaryPhase(
-                queued = queue,
-                onConfirm = { confirmDelete(queue) },
-                onLater = onBack
-            )
+            "summary" -> Box(modifier = Modifier.padding(padding)) {
+                SummaryPhase(
+                    queued = queue,
+                    onConfirm = { confirmDelete(queue) },
+                    onLater = onBack
+                )
+            }
 
             "done" -> SuggestDonePhase(
                 sessionSaved = sessionSaved,
@@ -656,8 +633,11 @@ private fun SuggestContent(onBack: () -> Unit) {
     // keepers; the rest join the queue and open the same confirm sheet as
     // every other delete in the app.
     pickingBurst?.let { members ->
+        val repKey = members.first().uri.toString()
         BurstPicker(
             members = members,
+            initialKeep = burstKeepPrefs[repKey].orEmpty(),
+            onKeeps = { burstKeepPrefs[repKey] = it },
             onConfirm = { keep -> applyBurstPick(members, keep) },
             onDismiss = { pickingBurst = null }
         )
@@ -699,12 +679,12 @@ private fun DeckPhase(
     onPurge: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val current = cards.getOrNull(index)
-    // Batch M: the current card's burst — non-empty (>1) turns the card
-    // into a STACK: tap opens the keep-picker, the sheets behind are plain
-    // stand-ins, and one verdict covers every member.
     val burstMembers = current?.group.orEmpty()
     val burstUp = burstMembers.size > 1
+    val glowState = remember { DeckGlowState() }
+    LaunchedEffect(index) { glowState.kill() }
 
     Column(Modifier.fillMaxSize()) {
         if (resumedAt in 1 until cards.size && index == resumedAt) {
@@ -715,35 +695,7 @@ private fun DeckPhase(
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
         }
-        if (queueSize > 0) {
-            Row(
-                modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(cs.errorContainer)
-                    .clickable(onClick = onPurge)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.common_n_queued_broom, queueSize),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onErrorContainer
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    stringResource(R.string.common_tap_purge),
-                    fontSize = 12.sp,
-                    color = cs.onErrorContainer.copy(alpha = 0.7f)
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-
-        // Batch K: the floating reason banner is gone — the tag pill and the
-        // reason now ride ON the card itself (DeckCard badge), so the WHY is
-        // glued to the photo it explains instead of hovering above the deck.
+        Spacer(Modifier.height(10.dp))
 
         BoxWithConstraints(
             modifier = Modifier
@@ -751,16 +703,9 @@ private fun DeckPhase(
                 .weight(1f),
             contentAlignment = Alignment.Center
         ) {
-            // Height-derived sizing (Batch H — same fix as the shared deck):
-            // height first, width from the 0.72 aspect. The Batch F formula
-            // fed maxHeight*0.72 in as a WIDTH and aspectRatio turned it
-            // back into a ~full-area height.
             val cardHeight = minOf(maxHeight - 24.dp, (maxWidth - 48.dp) / 0.72f)
             val cardWidth = cardHeight * 0.72f
-            // next cards peeking behind — identical stack to every deck.
-            // Batch M: while a burst stack is on top, the cards behind are
-            // NOT real previews — plain sheets stand in until the group is
-            // judged (the group card IS the whole burst).
+            DeckSideGlow(state = glowState)
             if (!burstUp) {
                 for (depth in 2 downTo 1) {
                     val next = cards.getOrNull(index + depth)
@@ -796,7 +741,7 @@ private fun DeckPhase(
                                 translationY = 40f * depth
                                 alpha = 1f - 0.25f * depth
                             }
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(CuraDesign.radiusDeckCard))
                             .background(cs.surfaceVariant)
                     )
                 }
@@ -811,6 +756,7 @@ private fun DeckPhase(
                         interactive = true,
                         onDecide = onDecide,
                         onPreview = onPreview,
+                        onDragProgress = { glowState.onDrag(it) },
                         badgeLabel = tagLabelRes(current.tag).takeIf { it != 0 }
                             ?.let { stringResource(it) } ?: current.tag,
                         badgeReason = current.reason,
@@ -823,36 +769,50 @@ private fun DeckPhase(
 
         Spacer(Modifier.height(14.dp))
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 30.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Batch K: Clean LEFT, Keep RIGHT — same swap as every deck, so
-            // the buttons finally match the gestures (left = clean).
-            Button(
+            DeckRoundAction(
+                label = stringResource(R.string.deck_row_clean),
+                color = cs.error,
+                size = 56.dp,
                 onClick = { current?.let { onDecide(it.item, "queued") } },
-                modifier = Modifier.weight(1f).height(54.dp),
-                shape = MaterialTheme.shapes.large,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = cs.errorContainer,
-                    contentColor = cs.onErrorContainer
-                )
-            ) { Text(stringResource(R.string.common_btn_clean), fontWeight = FontWeight.Bold) }
-            TextButton(onClick = onUndo, enabled = canUndo && index > 0) {
-                Text(stringResource(R.string.common_btn_undo))
+                enabled = current != null,
+                hapticOnClick = { it.reject() }
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, tint = cs.error)
             }
-            Button(
+            DeckRoundAction(
+                label = stringResource(R.string.deck_row_undo),
+                color = cs.onSurfaceVariant,
+                size = 44.dp,
+                onClick = onUndo,
+                enabled = canUndo && index > 0
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = cs.onSurfaceVariant)
+            }
+            DeckRoundAction(
+                label = stringResource(R.string.deck_row_keep),
+                color = cs.primary,
+                size = 64.dp,
+                filled = true,
                 onClick = { current?.let { onDecide(it.item, "kept") } },
-                modifier = Modifier.weight(1f).height(54.dp),
-                shape = MaterialTheme.shapes.large,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = cs.tertiaryContainer,
-                    contentColor = cs.onTertiaryContainer
-                )
-            ) { Text(stringResource(R.string.common_btn_keep), fontWeight = FontWeight.Bold) }
+                enabled = current != null,
+                hapticOnClick = { it.confirm() }
+            ) {
+                Icon(Icons.Default.Check, contentDescription = null, tint = cs.onPrimary)
+            }
         }
         TextButton(
-            onClick = { current?.let { onSkip(it.item) } },
+            onClick = {
+                haptics.click()
+                current?.let { onSkip(it.item) }
+            },
+            enabled = current != null,
+            shape = CircleShape,
             modifier = Modifier.align(Alignment.CenterHorizontally)
         ) {
             Text(
@@ -860,6 +820,9 @@ private fun DeckPhase(
                 fontSize = 12.sp,
                 color = cs.onSurfaceVariant
             )
+        }
+        if (queueSize > 0) {
+            DeckPurgePill(queueSize = queueSize, onPurge = onPurge)
         }
     }
 }
@@ -874,13 +837,14 @@ private fun SuggestDonePhase(
     onBack: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     var pop by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { pop = true }
     val scale by animateFloatAsState(
         targetValue = if (pop) 1f else 0.4f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
         ),
         label = "suggestDoneScale"
     )
@@ -916,12 +880,19 @@ private fun SuggestDonePhase(
         )
         Spacer(Modifier.height(24.dp))
         Button(
-            onClick = onDealMore,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = MaterialTheme.shapes.large
+            onClick = {
+                haptics.click()
+                onDealMore()
+            },
+            modifier = Modifier.fillMaxWidth().height(CuraDesign.controlHeight),
+            shape = CircleShape
         ) { Text(stringResource(R.string.sug_more), fontWeight = FontWeight.Bold) }
         TextButton(
-            onClick = onBack,
+            onClick = {
+                haptics.click()
+                onBack()
+            },
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth()
         ) { Text(stringResource(R.string.common_back_home)) }
     }
@@ -929,14 +900,6 @@ private fun SuggestDonePhase(
 
 // ───────────────────────── list mode (Batch H) ─────────────────────────
 
-/**
- * List mode for the Suggest deal (Batch H): the same un-judged tail the
- * deck shows (cards.drop(index)), but scannable rows with the tag chip and
- * the reason in plain sight. Batch K: rows judge with THE shared gesture
- * ([SwipeActionItem]) - swipe left queues, swipe right keeps, tap previews -
- * exactly like the Social Cleaner. No more tap-pill menu per row; "Not
- * today" stays a deck-mode action.
- */
 @Composable
 private fun SuggestListPhase(
     cards: List<SuggestEngine.Suggestion>,
@@ -947,6 +910,7 @@ private fun SuggestListPhase(
     onConfirm: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val pending = cards.drop(index)
     val queuedUris = queue.map { it.uri.toString() }.toSet()
 
@@ -965,6 +929,7 @@ private fun SuggestListPhase(
             items(pending, key = { it.item.uri.toString() }) { s ->
                 val item = s.item
                 val queued = item.uri.toString() in queuedUris
+                val rowShape = RoundedCornerShape(CuraDesign.radiusCard)
                 SwipeActionItem(
                     isQueued = queued,
                     onSwipeLeft = { onDecide(item, "queued") },
@@ -973,29 +938,17 @@ private fun SuggestListPhase(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(rowShape)
                             .background(cs.surface)
-                            .clickable { onPreview(item) }
+                            .border(curaCardBorder(), rowShape)
+                            .clickable {
+                                haptics.click()
+                                onPreview(item)
+                            }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
-                            AsyncImage(
-                                model = item.uri,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(14.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(cs.surfaceVariant)
-                            )
-                        }
+                        CuraMediaThumb(item = item, size = 56.dp, cornerRadius = 14.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -1005,7 +958,7 @@ private fun SuggestListPhase(
                                 fontWeight = FontWeight.Black,
                                 color = cs.onPrimaryContainer,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(CircleShape)
                                     .background(cs.primaryContainer)
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             )
@@ -1035,7 +988,7 @@ private fun SuggestListPhase(
                                     fontWeight = FontWeight.Black,
                                     color = cs.onErrorContainer,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
+                                        .clip(CircleShape)
                                         .background(cs.errorContainer)
                                         .padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
@@ -1046,13 +999,16 @@ private fun SuggestListPhase(
             }
         }
         Button(
-            onClick = onConfirm,
+            onClick = {
+                haptics.click()
+                onConfirm()
+            },
             enabled = queue.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .height(48.dp),
-            shape = RoundedCornerShape(999.dp),
+            shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = cs.errorContainer,
                 contentColor = cs.onErrorContainer

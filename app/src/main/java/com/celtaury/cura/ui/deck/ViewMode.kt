@@ -4,7 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.celtaury.cura.R
 import com.celtaury.cura.core.DeckPrefs
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 
 /**
  * Deck ⇄ list view toggle (Batch H). A compact two-segment pill that lives
@@ -39,11 +40,12 @@ fun ViewModeToggle(
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     var deck by remember { mutableStateOf(DeckPrefs.isDeck(context, route)) }
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(CircleShape)
             .background(cs.surfaceVariant)
             .padding(2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -55,6 +57,7 @@ fun ViewModeToggle(
             selectedContent = cs.onPrimaryContainer
         ) {
             if (!deck) {
+                haptics.tick()
                 deck = true
                 DeckPrefs.setDeck(context, route, true)
                 onModeChanged(true)
@@ -67,6 +70,7 @@ fun ViewModeToggle(
             selectedContent = cs.onPrimaryContainer
         ) {
             if (deck) {
+                haptics.tick()
                 deck = false
                 DeckPrefs.setDeck(context, route, false)
                 onModeChanged(false)
@@ -90,7 +94,7 @@ private fun ViewModeSegment(
         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
         color = if (selected) selectedContent else cs.onSurfaceVariant,
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(CircleShape)
             .background(if (selected) selectedColor else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)

@@ -1,10 +1,14 @@
 package com.celtaury.cura.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 private val LightScheme = lightColorScheme(
@@ -67,14 +71,27 @@ private val DarkScheme = darkColorScheme(
     surfaceContainerHigh = Color(0xFF232E31)
 )
 
+private val CuraShapes = Shapes(
+    extraSmall = RoundedCornerShape(CuraDesign.radiusChip),
+    small = RoundedCornerShape(CuraDesign.radiusChip),
+    medium = RoundedCornerShape(CuraDesign.radiusCard),
+    large = RoundedCornerShape(CuraDesign.radiusCardLg),
+    extraLarge = RoundedCornerShape(CuraDesign.radiusSheet)
+)
+
+val LocalCuraDark = staticCompositionLocalOf { false }
+
 @Composable
 fun CuraTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkScheme else LightScheme,
-        typography = CuraTypography,
-        content = content
-    )
+    CompositionLocalProvider(LocalCuraDark provides darkTheme) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkScheme else LightScheme,
+            shapes = CuraShapes,
+            typography = CuraTypography,
+            content = content
+        )
+    }
 }

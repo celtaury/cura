@@ -11,6 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -35,17 +37,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,8 +60,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -110,10 +110,16 @@ import com.celtaury.cura.core.monthLabelOf
 import com.celtaury.cura.core.relativeDays
 import com.celtaury.cura.core.rememberConfirmableDelete
 import com.celtaury.cura.core.RemindersPrefs
+import com.celtaury.cura.ui.components.CuraHeroBadge
+import com.celtaury.cura.ui.components.CuraLoadingState
+import com.celtaury.cura.ui.components.CuraMediaThumb
+import com.celtaury.cura.ui.components.CuraStatusState
+import com.celtaury.cura.ui.components.CuraTopBar
+import com.celtaury.cura.ui.components.curaCardBorder
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import com.celtaury.cura.ui.preview.MediaPreviewDialog
 import com.celtaury.cura.ui.theme.CuraDesign
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.res.pluralStringResource
@@ -241,6 +247,7 @@ private fun DeckContent(
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
+    val haptics = rememberCuraHaptics()
 
     var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -559,26 +566,16 @@ private fun DeckContent(
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
             Column {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(title, fontWeight = FontWeight.Bold)
-                            Text(subtitle, fontSize = 12.sp, color = cs.onSurfaceVariant)
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back_cd))
-                        }
-                    },
+                CuraTopBar(
+                    title = title,
+                    subtitle = subtitle,
+                    onBack = onBack,
                     actions = {
-                        // Batch I/L: month picking must ALWAYS be reachable in
-                        // the swipe-up deck — the calendar button sits in the
-                        // top bar beside the pill and the swipe-up gesture.
-                        // Batch L: shown even with ONE month, so the picker is
-                        // never invisible on a collapsed library.
                         if (phase == "deck" && monthSlices.isNotEmpty()) {
-                            IconButton(onClick = { pickerOpen = true }) {
+                            IconButton(onClick = {
+                                haptics.click()
+                                pickerOpen = true
+                            }) {
                                 Icon(
                                     Icons.Default.CalendarMonth,
                                     contentDescription = stringResource(R.string.deck_jump_month)
@@ -588,8 +585,7 @@ private fun DeckContent(
                         if (route == "large_files" && phase == "deck") {
                             ViewModeToggle(route = "large_files") { deckView = it }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background)
+                    }
                 )
                 if (phase == "deck" && items.isNotEmpty()) {
                     Row(
@@ -613,9 +609,6 @@ private fun DeckContent(
                             color = cs.onSurfaceVariant
                         )
                     }
-                    // Batch L: the pill shows even with one month — it names
-                    // the bucket and opens the picker, so the feature is
-                    // never silently hidden.
                     if (monthSlices.isNotEmpty()) {
                         val curKey = items.getOrNull(index)
                             ?.let { Scanner.monthKeyOf(it) }
@@ -624,10 +617,14 @@ private fun DeckContent(
                         val curLabel = curSlice?.let { s -> monthLabelOf(s.key) } ?: ""
                         Row(
                             modifier = Modifier
-                                .padding(top = 4.dp)
-                                .clip(RoundedCornerShape(999.dp))
+                                .padding(start = 20.dp, top = 6.dp)
+                                .clip(CircleShape)
                                 .background(cs.surfaceVariant)
-                                .clickable { pickerOpen = true }
+                                .border(curaCardBorder(0.7f), CircleShape)
+                                .clickable {
+                                    haptics.click()
+                                    pickerOpen = true
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -644,37 +641,19 @@ private fun DeckContent(
         }
     ) { padding ->
         when (phase) {
-            "loading" -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                CircularProgressIndicator(color = cs.primary, modifier = Modifier.size(56.dp))
-                Spacer(Modifier.height(14.dp))
-                Text(stringResource(R.string.deck_loading), color = cs.onSurfaceVariant)
-            }
+            "loading" -> CuraLoadingState(
+                message = stringResource(R.string.deck_loading),
+                modifier = Modifier.padding(padding)
+            )
 
-            "empty" -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("🌿", fontSize = 52.sp)
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    if (sessionSaved > 0L) stringResource(R.string.common_deck_cleared) else stringResource(R.string.common_all_clean),
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Text(
-                    stringResource(R.string.common_nothing_left),
-                    color = cs.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(20.dp))
-                Button(onClick = onBack, shape = MaterialTheme.shapes.large) {
-                    Text(stringResource(R.string.common_back_home))
-                }
-            }
+            "empty" -> CuraStatusState(
+                icon = Icons.Default.CheckCircle,
+                title = if (sessionSaved > 0L) stringResource(R.string.common_deck_cleared) else stringResource(R.string.common_all_clean),
+                subtitle = stringResource(R.string.common_nothing_left),
+                modifier = Modifier.padding(padding),
+                primaryLabel = stringResource(R.string.common_back_home),
+                onPrimaryClick = onBack
+            )
 
             "deck" -> if (!deckView && route == "large_files") {
                 // Large Files list mode (Batch H): same queue & confirm
@@ -895,23 +874,7 @@ private fun DeckPhase(
     // release; the state fades the glow out on release (Batch F — it used
     // to pop off instantly).
     val glowState = remember { DeckGlowState() }
-    // 1.0.1: the wash leaves with the card it belonged to — every decision
-    // path advances the cursor, and this starts the fade the moment it
-    // does. 1.0.2: the fade is soft (from the current wash), not a poof.
     LaunchedEffect(index) { glowState.kill() }
-
-    // Purge pill pulse: bump-scale the thumb-zone CTA each time the queue
-    // grows, so it announces itself while you judge. Also fires once on
-    // entry when a saved queue was restored.
-    val purgePulse = remember { Animatable(1f) }
-    var lastQueueSize by remember { mutableIntStateOf(0) }
-    LaunchedEffect(queueSize) {
-        if (queueSize > lastQueueSize) {
-            purgePulse.snapTo(1.22f)
-            purgePulse.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 320f))
-        }
-        lastQueueSize = queueSize
-    }
 
     Column(Modifier.fillMaxSize()) {
         if (resumedAt in 1 until items.size && index == resumedAt) {
@@ -1034,7 +997,8 @@ private fun DeckPhase(
                     color = cs.error,
                     size = 56.dp,
                     onClick = { current?.let { onDecide(it, "queued") } },
-                    enabled = current != null
+                    enabled = current != null,
+                    hapticOnClick = { it.reject() }
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, tint = cs.error)
                 }
@@ -1047,10 +1011,6 @@ private fun DeckPhase(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = cs.onSurfaceVariant)
                 }
-                // 1.0.1 flow, new home: compress — keep the photo, lose the
-                // weight. Makes the small copy, queues the original for the
-                // confirm sheet, advances the card. Hidden on bursts (the
-                // keep-picker owns groups) and on non-image cards.
                 if (canCompress) {
                     DeckRoundAction(
                         label = stringResource(R.string.deck_row_shrink),
@@ -1076,43 +1036,17 @@ private fun DeckPhase(
                     size = 64.dp,
                     filled = true,
                     onClick = { current?.let { onDecide(it, "kept") } },
-                    enabled = current != null
+                    enabled = current != null,
+                    hapticOnClick = { it.confirm() }
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, tint = cs.onPrimary)
                 }
             }
         }
-        // thumb-zone purge CTA — pulses when the queue grows
         if (queueSize > 0) {
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Row(
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = purgePulse.value
-                            scaleY = purgePulse.value
-                        }
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(cs.errorContainer)
-                        .clickable(onClick = onPurge)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(R.string.common_queued_purge, queueSize),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = cs.onErrorContainer
-                    )
-                }
-            }
+            DeckPurgePill(queueSize = queueSize, onPurge = onPurge)
         }
-        // Batch K: the "swipe right 🛡️ … " legend is gone — the deck reads
-        // clean and minimal, and the first-run coach marks (Batch C) remain
-        // the tutor that teaches the gestures.
     }
 }
 
@@ -1136,17 +1070,11 @@ internal fun DeckCard(
     badgeReason: String? = null
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val scope = rememberCoroutineScope()
     val thresholdPx = with(LocalDensity.current) { 70.dp.toPx() }
     val swipeUp = onSwipeUp
     val offsetX = remember { Animatable(0f) }
-    // Batch N hotfix: pointerInput(Unit) captures these ONCE per card, but
-    // burstIndex arrives async (the load effect hashes for up to ~3.5 s) and
-    // a card can outlive the state it was composed with — a stale capture
-    // made a burst flick fly the card OFF-SCREEN and then "refuse" in
-    // decide(), leaving a blank deck with the picker open. Live reads keep
-    // the gesture on the latest values without restarting the detector
-    // mid-drag.
     val liveDecide by rememberUpdatedState(onDecide)
     val liveItem by rememberUpdatedState(item)
     val liveDragProgress by rememberUpdatedState(onDragProgress)
@@ -1161,39 +1089,32 @@ internal fun DeckCard(
                 rotationZ = (offsetX.value / 40f).coerceIn(-10f, 10f)
             }
             .pointerInput(Unit) {
-                // Batch N hotfix: dragX mirrors what offsetX WILL be — each
-                // frame's snapTo runs in a coroutine, so reading offsetX here
-                // could lag a frame behind the finger. Glow frames are now
-                // invoked SYNCHRONOUSLY in the drag callback (they only write
-                // state), so a frame can never land after onDragEnd's release
-                // and re-light the side wash — the Batch K "green/red light
-                // persists" bug, back via the burst refusal path.
                 var dragX = 0f
+                var crossedThreshold = false
                 detectHorizontalDragGestures(
                     onDragStart = {
                         dragX = 0f
+                        crossedThreshold = false
                         scope.launch { offsetX.snapTo(0f) }
                     },
                     onDragEnd = {
-                        // the glow belongs to the drag — release it the moment
-                        // the finger lifts, whichever way the card flies
                         liveDragProgress?.invoke(0f)
                         val x = dragX
                         scope.launch {
                             when {
                                 x > thresholdPx -> {
+                                    haptics.confirm()
                                     offsetX.animateTo(2200f, tween(230))
                                     liveDecide(liveItem, "kept")
                                 }
                                 x < -thresholdPx -> {
-                                    // Batch M hotfix: a flick must never throw
-                                    // a whole burst away — snap back and open
-                                    // the keep-picker instead.
                                     val openBurst = liveOpenBurst
                                     if (openBurst != null) {
+                                        haptics.click()
                                         offsetX.animateTo(0f, spring())
                                         openBurst()
                                     } else {
+                                        haptics.reject()
                                         offsetX.animateTo(-2200f, tween(230))
                                         liveDecide(liveItem, "queued")
                                     }
@@ -1209,7 +1130,13 @@ internal fun DeckCard(
                     onHorizontalDrag = { change, amount ->
                         change.consume()
                         dragX += amount
-                        // -1f..1f: how far into a full throw this drag is
+                        val absX = kotlin.math.abs(dragX)
+                        if (!crossedThreshold && absX >= thresholdPx) {
+                            crossedThreshold = true
+                            haptics.threshold()
+                        } else if (crossedThreshold && absX < thresholdPx * 0.85f) {
+                            crossedThreshold = false
+                        }
                         liveDragProgress?.invoke(
                             (dragX / thresholdPx).coerceIn(-1f, 1f)
                         )
@@ -1221,20 +1148,30 @@ internal fun DeckCard(
             }
             .then(
                 if (swipeUp != null) {
-                    // Vertical drag alongside the judge swipe (Batch H): a
-                    // clean upward flick opens the month sidebar. The two
-                    // detectors live in separate pointerInput blocks, so
-                    // Compose routes each gesture by its dominant axis.
                     Modifier.pointerInput(swipeUp) {
                         var totalY = 0f
+                        var crossedUp = false
+                        val upThresholdPx = 96.dp.toPx()
                         detectVerticalDragGestures(
-                            onDragStart = { totalY = 0f },
+                            onDragStart = {
+                                totalY = 0f
+                                crossedUp = false
+                            },
                             onVerticalDrag = { change, amount ->
                                 change.consume()
                                 totalY += amount
+                                if (!crossedUp && -totalY >= upThresholdPx) {
+                                    crossedUp = true
+                                    haptics.threshold()
+                                } else if (crossedUp && -totalY < upThresholdPx * 0.85f) {
+                                    crossedUp = false
+                                }
                             },
                             onDragEnd = {
-                                if (-totalY > 96.dp.toPx()) swipeUp()
+                                if (-totalY > upThresholdPx) {
+                                    haptics.click()
+                                    swipeUp()
+                                }
                             }
                         )
                     }
@@ -1244,7 +1181,11 @@ internal fun DeckCard(
             )
     } else modifier
 
-    Box(cardModifier.clip(RoundedCornerShape(CuraDesign.radiusDeckCard))) {
+    Box(
+        cardModifier
+            .clip(RoundedCornerShape(CuraDesign.radiusDeckCard))
+            .border(curaCardBorder(0.75f), RoundedCornerShape(CuraDesign.radiusDeckCard))
+    ) {
         // colored reveal behind the card while dragging
         Box(
             modifier = Modifier
@@ -1281,11 +1222,7 @@ internal fun DeckCard(
                     // tap the media to Quick Look it (only the active card);
                     // Batch L: on a burst stack the tap opens the keep-picker
                     .clickable(enabled = interactive) {
-                        // 1.0.2 (user report: "no change on burst, nothing
-                        // happen" — Q's preview-on-tap hid the whole flow):
-                        // tap opens the keep-picker again, exactly like
-                        // Batch M. The 1.0.1 keep-mark persistence stays,
-                        // and the ✕N chip keeps working as the alternative.
+                        haptics.click()
                         if (onOpenBurst != null) onOpenBurst() else onPreview(item)
                     }
             ) {
@@ -1366,9 +1303,12 @@ internal fun DeckCard(
                             fontWeight = FontWeight.Black,
                             color = cs.onPrimaryContainer,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(CircleShape)
                                 .background(cs.primaryContainer)
-                                .clickable(enabled = onOpenBurst != null) { onOpenBurst?.invoke() }
+                                .clickable(enabled = onOpenBurst != null) {
+                                    haptics.click()
+                                    onOpenBurst?.invoke()
+                                }
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -1421,43 +1361,6 @@ internal fun DeckCard(
  * The label is the feature — every action says what it does.
  */
 @Composable
-private fun DeckRoundAction(
-    label: String,
-    color: Color,
-    size: Dp,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    filled: Boolean = false,
-    icon: @Composable () -> Unit
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .then(
-                    if (filled) Modifier.background(color, CircleShape)
-                    else Modifier.border(
-                        1.5.dp,
-                        color.copy(alpha = if (enabled) 1f else 0.35f),
-                        CircleShape
-                    )
-                )
-                .clip(CircleShape)
-                .clickable(enabled = enabled) { onClick() },
-            contentAlignment = Alignment.Center
-        ) { icon() }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            label,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 1.sp,
-            color = color.copy(alpha = if (enabled) 1f else 0.4f)
-        )
-    }
-}
-
-@Composable
 private fun SwipeHint(text: String, color: Color, modifier: Modifier = Modifier, alpha: Float) {
     Text(
         text,
@@ -1468,167 +1371,6 @@ private fun SwipeHint(text: String, color: Color, modifier: Modifier = Modifier,
     )
 }
 
-/**
- * Swipe-side glow state (Batch F). DeckCard keeps its old contract — drag
- * frames report -1f..1f, and onDragEnd/onDragCancel signal release with 0f —
- * so nothing in the gesture layer changed. The state translates that into:
- *   · instant tracking while the finger is down,
- *   · a soft FADE-OUT on release (the old glow snapped off, which read as
- *     a flicker),
- *   · and the fade cancels itself the moment a new drag starts.
- */
-class DeckGlowState {
-    var dragValue by mutableFloatStateOf(0f)
-        private set
-    var dragTick by mutableIntStateOf(0)
-        private set
-    var releaseTick by mutableIntStateOf(0)
-        private set
-    var releaseStart = 0f
-        private set
-    var killTick by mutableIntStateOf(0)
-        private set
-
-    /** 1.0.1: zero the tracked values on ANY cursor move — swipe commit,
-     *  button, preview verdict, burst pick, undo. The wash must never ride
-     *  onto the next card. 1.0.2 (user report: Q's kill made it "poof"
-     *  disappear): kill no longer snaps the glow off — it bumps killTick
-     *  and DeckSideGlow fades from the CURRENT wash over the same soft
-     *  duration as a release. */
-    fun kill() {
-        dragValue = 0f
-        releaseStart = 0f
-        killTick += 1
-    }
-
-    fun onDrag(value: Float) {
-        if (value == 0f) {
-            if (dragValue != 0f) {
-                releaseStart = dragValue
-                // Batch N hotfix: zero the tracked value WITH the release —
-                // dragValue used to stay at the last frame, so any effect
-                // restart that fell into the tracking branch after the
-                // release re-pinned the wash fully lit and it froze there
-                // (the returned "green/red light persists" report).
-                dragValue = 0f
-                releaseTick += 1
-            }
-        } else {
-            dragValue = value
-            dragTick += 1
-        }
-    }
-}
-
-/**
- * Swipe side glow. The side the card is being thrown toward lights up:
- * green on the right (keep safe), red on the left (clean).
- *
- * Batch F restyle (user report: the glow "clipped" hard at the top and
- * bottom edges and vanished without fading):
- *   · each side is now a RADIAL wash anchored at its screen edge — no more
- *     rectangular band with visible cutoffs at the top and bottom;
- *   · alpha still eases quadratically and is read inside the draw phase,
- *     so a drag never recomposes.
- * Colors, ceiling and fade time live in [CuraDesign] (design language).
- */
-@Composable
-private fun DeckSideGlow(
-    state: DeckGlowState,
-    modifier: Modifier = Modifier
-) {
-    var display by remember { mutableFloatStateOf(0f) }
-    // Batch K bugfix (user report: the green/red wash "still persists after I
-    // swipe left/right"): the old fade condition compared releaseTick against
-    // dragTick — but dragTick increments EVERY drag frame (dozens per swipe),
-    // while releaseTick grows by one. `releaseTick > dragTick` could only be
-    // true for a zero-frame drag, so the fade branch never ran and the else
-    // branch just re-pinned display at the last drag value: the glow froze
-    // fully lit until the next drag. Releases are now tracked against a
-    // seen-release counter instead, which only ever moves here.
-    var seenRelease by remember { mutableIntStateOf(0) }
-    var seenKill by remember { mutableIntStateOf(0) }
-    LaunchedEffect(state.dragTick, state.releaseTick, state.killTick) {
-        when {
-            // the finger lifted — fade from the release value (Batch F/K/N)
-            state.releaseTick > seenRelease -> {
-                seenRelease = state.releaseTick
-                animate(
-                    initialValue = state.releaseStart,
-                    targetValue = 0f,
-                    animationSpec = tween(CuraDesign.glowFadeMs, easing = FastOutSlowInEasing)
-                ) { value, _ -> display = value }
-                display = 0f   // guarantee a clean zero even if the tween is cut short
-            }
-            // 1.0.2: a decision moved the cursor — fade from the CURRENT
-            // wash, same soft duration. The residue guarantee of 1.0.1
-            // (the wash always ends at zero, always) without the poof.
-            state.killTick > seenKill -> {
-                seenKill = state.killTick
-                animate(
-                    initialValue = display,
-                    targetValue = 0f,
-                    animationSpec = tween(CuraDesign.glowFadeMs, easing = FastOutSlowInEasing)
-                ) { value, _ -> display = value }
-                display = 0f
-            }
-            else -> display = state.dragValue
-        }
-    }
-
-    Box(modifier.fillMaxSize()) {
-        // left — delete
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val p = (-display).coerceIn(0f, 1f)
-                    alpha = p * p * CuraDesign.glowMaxAlpha
-                }
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(CuraDesign.glowDelete, Color.Transparent),
-                            center = Offset(0f, size.height / 2f),
-                            radius = size.height * 0.85f
-                        )
-                    )
-                }
-        )
-        // right — keep
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val p = display.coerceIn(0f, 1f)
-                    alpha = p * p * CuraDesign.glowMaxAlpha
-                }
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(CuraDesign.glowSave, Color.Transparent),
-                            center = Offset(size.width, size.height / 2f),
-                            radius = size.height * 0.85f
-                        )
-                    )
-                }
-        )
-    }
-}
-
-// ───────────────────────── month sidebar ─────────────────────────
-// Batch K: MonthSidebar + MonthSlice moved to ui/deck/MonthSidebar.kt so
-// Browse Gallery opens the SAME picker ("use the month pick everywhere").
-// The deck keeps all three openers: month pill tap, top-bar calendar
-// button, swipe UP on the card.
-
-/**
- * Month-end gate (Batch H): the moment the last card of a month is judged
- * and cards from a NEW month wait behind it, the deck stops and asks —
- * "October is clean → continue with November?" — instead of silently
- * sliding into the next month. [Continue] reveals the next month in place;
- * the escape hatch leaves the deck (position + queue are already saved).
- */
 @Composable
 private fun MonthGateOverlay(
     doneLabel: String,
@@ -1638,6 +1380,7 @@ private fun MonthGateOverlay(
     onLater: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     Dialog(
         onDismissRequest = onContinue,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1651,12 +1394,19 @@ private fun MonthGateOverlay(
         ) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = cs.surface)
+                shape = RoundedCornerShape(CuraDesign.radiusSheet),
+                colors = CardDefaults.cardColors(containerColor = cs.surface),
+                border = curaCardBorder()
             ) {
                 Column(Modifier.fillMaxWidth().padding(24.dp)) {
-                    Text("🌿", fontSize = 44.sp)
-                    Spacer(Modifier.height(10.dp))
+                    CuraHeroBadge(
+                        icon = Icons.Default.CheckCircle,
+                        containerColor = cs.tertiaryContainer,
+                        contentColor = cs.onTertiaryContainer,
+                        size = 64.dp,
+                        iconSize = 30.dp
+                    )
+                    Spacer(Modifier.height(14.dp))
                     Text(
                         stringResource(R.string.deck_month_done_title, doneLabel),
                         fontWeight = FontWeight.Bold,
@@ -1668,14 +1418,20 @@ private fun MonthGateOverlay(
                         fontSize = 15.sp,
                         color = cs.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(20.dp))
                     Button(
-                        onClick = onContinue,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = MaterialTheme.shapes.large
+                        onClick = {
+                            haptics.click()
+                            onContinue()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(CuraDesign.controlHeight),
+                        shape = CircleShape
                     ) { Text(stringResource(R.string.common_continue), fontWeight = FontWeight.Bold) }
                     TextButton(
-                        onClick = onLater,
+                        onClick = {
+                            haptics.click()
+                            onLater()
+                        },
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
                         Text(
@@ -1698,6 +1454,7 @@ internal fun SummaryPhase(
     onLater: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val bytes = queued.sumOf { it.sizeBytes }
     val risky = queued.any {
         !(it.mime.startsWith("image/") || it.mime.startsWith("video/"))
@@ -1708,8 +1465,14 @@ internal fun SummaryPhase(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.weight(1f))
-        Text("🧺", fontSize = 56.sp)
-        Spacer(Modifier.height(14.dp))
+        CuraHeroBadge(
+            icon = Icons.Default.CleaningServices,
+            containerColor = cs.primaryContainer,
+            contentColor = cs.onPrimaryContainer,
+            size = 84.dp,
+            iconSize = 38.dp
+        )
+        Spacer(Modifier.height(16.dp))
         Text(stringResource(R.string.deck_ready), style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(6.dp))
         Text(
@@ -1724,37 +1487,13 @@ internal fun SummaryPhase(
             modifier = Modifier.fillMaxWidth()
         ) {
             items(queued, key = { it.uri.toString() }) { item ->
-                val isMedia = item.mime.startsWith("image/") || item.mime.startsWith("video/")
-                if (isMedia) {
-                    AsyncImage(
-                        model = item.uri,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(14.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cs.surfaceVariant),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Description,
-                            contentDescription = null,
-                            tint = cs.onSurfaceVariant
-                        )
-                    }
-                }
+                CuraMediaThumb(item = item, size = 72.dp, cornerRadius = 14.dp)
             }
         }
         if (risky) {
             Spacer(Modifier.height(14.dp))
             Card(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(CuraDesign.radiusCard),
                 colors = CardDefaults.cardColors(containerColor = cs.errorContainer)
             ) {
                 Text(
@@ -1767,12 +1506,21 @@ internal fun SummaryPhase(
         }
         Spacer(Modifier.weight(1f))
         Button(
-            onClick = onConfirm,
+            onClick = {
+                haptics.click()
+                onConfirm()
+            },
             enabled = queued.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = MaterialTheme.shapes.large
+            modifier = Modifier.fillMaxWidth().height(CuraDesign.controlHeight),
+            shape = CircleShape
         ) { Text(stringResource(R.string.common_confirm_clean), fontWeight = FontWeight.Bold) }
-        TextButton(onClick = onLater, modifier = Modifier.padding(top = 6.dp)) {
+        TextButton(
+            onClick = {
+                haptics.click()
+                onLater()
+            },
+            modifier = Modifier.padding(top = 6.dp)
+        ) {
             Text(stringResource(R.string.deck_keep_later))
         }
         Spacer(Modifier.height(18.dp))
@@ -1784,6 +1532,7 @@ internal fun SummaryPhase(
 @Composable
 private fun DonePhase(sessionSaved: Long, allTimeSaved: Long, onBack: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     var pop by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { pop = true }
     val scale by animateFloatAsState(
@@ -1826,21 +1575,20 @@ private fun DonePhase(sessionSaved: Long, allTimeSaved: Long, onBack: () -> Unit
         )
         Spacer(Modifier.height(24.dp))
         Button(
-            onClick = onBack,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = MaterialTheme.shapes.large
+            onClick = {
+                haptics.click()
+                onBack()
+            },
+            modifier = Modifier.fillMaxWidth().height(CuraDesign.controlHeight),
+            shape = CircleShape
         ) { Text(stringResource(R.string.common_done), fontWeight = FontWeight.Bold) }
     }
 }
 
-/**
- * First-run coach marks (Batch C): one overlay teaching the three deck
- * gestures in plain words. Shown once ever (DeckPrefs); tap anywhere or
- * "Got it" to dismiss.
- */
 @Composable
 private fun DeckCoachMarks(onDone: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     Dialog(
         onDismissRequest = onDone,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1855,8 +1603,9 @@ private fun DeckCoachMarks(onDone: () -> Unit) {
         ) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = cs.surface)
+                shape = RoundedCornerShape(CuraDesign.radiusSheet),
+                colors = CardDefaults.cardColors(containerColor = cs.surface),
+                border = curaCardBorder()
             ) {
                 Column(Modifier.fillMaxWidth().padding(24.dp)) {
                     Text(
@@ -1878,9 +1627,12 @@ private fun DeckCoachMarks(onDone: () -> Unit) {
                     )
                     Spacer(Modifier.height(16.dp))
                     Button(
-                        onClick = onDone,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = MaterialTheme.shapes.large
+                        onClick = {
+                            haptics.click()
+                            onDone()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(CuraDesign.controlHeight),
+                        shape = CircleShape
                     ) { Text(stringResource(R.string.deck_coach_ok), fontWeight = FontWeight.Bold) }
                 }
             }

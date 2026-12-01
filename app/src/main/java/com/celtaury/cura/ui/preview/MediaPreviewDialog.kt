@@ -51,12 +51,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +72,7 @@ import coil.compose.AsyncImage
 import com.celtaury.cura.core.MediaItem
 import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.relativeDays
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -105,15 +104,12 @@ fun MediaPreviewDialog(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberCuraHaptics()
     val dragX = remember { Animatable(0f) }
     val dragY = remember { Animatable(0f) }
     val gestureThreshold = with(LocalDensity.current) { 110.dp.toPx() }
-    // The "armed" state shows before the commit threshold, so people see what
-    // will happen while there is still time to change their mind.
     val armThreshold = gestureThreshold * 0.62f
 
-    // Dominant-axis drag target — recomposes only when the armed action flips.
     val dragTarget by remember {
         derivedStateOf {
             val x = dragX.value
@@ -128,10 +124,9 @@ fun MediaPreviewDialog(
         }
     }
 
-    // Haptic tick each time the drag arms a new action — felt, not guessed.
     LaunchedEffect(dragTarget) {
         if (dragTarget != PreviewDragTarget.None) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            haptics.threshold()
         }
     }
 
@@ -268,7 +263,10 @@ fun MediaPreviewDialog(
                         }
 
                         IconButton(
-                            onClick = onDismiss,
+                            onClick = {
+                                haptics.click()
+                                onDismiss()
+                            },
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.15f))
@@ -335,10 +333,19 @@ fun MediaPreviewDialog(
                                         when {
                                             // left = queue · right = keep — deck parity
                                             abs(x) > gestureThreshold && abs(x) >= abs(y) -> {
-                                                if (x < 0f) onToggleQueue() else onKeepSafe()
+                                                if (x < 0f) {
+                                                    haptics.reject()
+                                                    onToggleQueue()
+                                                } else {
+                                                    haptics.confirm()
+                                                    onKeepSafe()
+                                                }
                                                 onDismiss()
                                             }
-                                            y > gestureThreshold && y > abs(x) -> onDismiss()
+                                            y > gestureThreshold && y > abs(x) -> {
+                                                haptics.click()
+                                                onDismiss()
+                                            }
                                             else -> scope.launch {
                                                 dragX.animateTo(
                                                     0f,
@@ -529,6 +536,7 @@ fun MediaPreviewDialog(
                             active = dragTarget == PreviewDragTarget.Queue,
                             activeColor = MaterialTheme.colorScheme.error,
                             onClick = {
+                                haptics.reject()
                                 onToggleQueue()
                                 onDismiss()
                             }
@@ -537,13 +545,17 @@ fun MediaPreviewDialog(
                             label = stringResource(R.string.prev_close),
                             active = dragTarget == PreviewDragTarget.Close,
                             activeColor = Color(0xFF666666),
-                            onClick = onDismiss
+                            onClick = {
+                                haptics.click()
+                                onDismiss()
+                            }
                         )
                         PreviewGestureChip(
                             label = stringResource(R.string.prev_keep),
                             active = dragTarget == PreviewDragTarget.Keep,
                             activeColor = Color(0xFF388E3C),
                             onClick = {
+                                haptics.confirm()
                                 onKeepSafe()
                                 onDismiss()
                             }

@@ -1,9 +1,9 @@
 package com.celtaury.cura.ui.deck
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,16 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -32,16 +29,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.celtaury.cura.R
 import com.celtaury.cura.core.MediaItem
 import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.relativeDays
+import com.celtaury.cura.ui.components.CuraMediaThumb
+import com.celtaury.cura.ui.components.curaCardBorder
+import com.celtaury.cura.ui.components.rememberCuraHaptics
+import com.celtaury.cura.ui.theme.CuraDesign
 
 /**
  * List mode for the scanner-backed decks (Batch H) — Large Files first.
@@ -78,8 +77,7 @@ fun DeckListMode(
     onUndo: (() -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
-    // Kept-this-session rows stay visible with a chip (no list churn) —
-    // KeepSafe itself is already persisted by the caller.
+    val haptics = rememberCuraHaptics()
     var keptUris by remember { mutableStateOf(setOf<String>()) }
     val shown = items.filter {
         val uri = it.uri.toString()
@@ -137,18 +135,21 @@ fun DeckListMode(
             }
         }
 
-        // ── fixed footer: the same confirm path as every deck summary ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             if (onUndo != null) {
                 OutlinedButton(
-                    onClick = { onUndo?.invoke() },
+                    onClick = {
+                        haptics.click()
+                        onUndo()
+                    },
                     enabled = canUndo,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         horizontal = 14.dp, vertical = 10.dp
                     )
@@ -158,6 +159,7 @@ fun DeckListMode(
             }
             OutlinedButton(
                 onClick = {
+                    haptics.click()
                     val uris = shown.map { it.uri.toString() }.toSet()
                     val allQueued = uris.isNotEmpty() && uris.all { it in queuedUris }
                     shown.forEach { item ->
@@ -167,7 +169,7 @@ fun DeckListMode(
                     }
                 },
                 enabled = shown.isNotEmpty(),
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     horizontal = 14.dp, vertical = 10.dp
                 )
@@ -181,10 +183,13 @@ fun DeckListMode(
                 )
             }
             Button(
-                onClick = onConfirm,
+                onClick = {
+                    haptics.click()
+                    onConfirm()
+                },
                 enabled = queuedCount > 0,
                 modifier = Modifier.weight(1f).height(48.dp),
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = cs.errorContainer,
                     contentColor = cs.onErrorContainer
@@ -207,42 +212,23 @@ private fun ListModeRow(
     onPreview: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val isMedia = item.mime.startsWith("image/") || item.mime.startsWith("video/")
+    val haptics = rememberCuraHaptics()
+    val shape = RoundedCornerShape(CuraDesign.radiusCard)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(shape)
             .background(cs.surface)
-            .clickable(onClick = onPreview)
+            .border(curaCardBorder(), shape)
+            .clickable {
+                haptics.click()
+                onPreview()
+            }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (isMedia) {
-            AsyncImage(
-                model = item.uri,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(14.dp)),
-                contentScale = ContentScale.Crop
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(cs.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.Description,
-                    contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-        }
+        CuraMediaThumb(item = item, size = 56.dp, cornerRadius = 14.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(item.displayName, maxLines = 1, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -260,7 +246,7 @@ private fun ListModeRow(
                     fontWeight = FontWeight.Black,
                     color = if (kept) cs.onTertiaryContainer else cs.onErrorContainer,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CircleShape)
                         .background(if (kept) cs.tertiaryContainer else cs.errorContainer)
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 )

@@ -35,22 +35,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -59,8 +54,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,20 +65,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import com.celtaury.cura.core.DeleteQueuePrefs
 import com.celtaury.cura.core.DeckPrefs
+import com.celtaury.cura.core.DeleteQueuePrefs
 import com.celtaury.cura.core.KeepSafe
 import com.celtaury.cura.core.MediaItem
 import com.celtaury.cura.core.PermissionGate
@@ -95,18 +84,26 @@ import com.celtaury.cura.core.SuggestionEngine
 import com.celtaury.cura.core.humanBytes
 import com.celtaury.cura.core.relativeDays
 import com.celtaury.cura.core.rememberConfirmableDelete
+import com.celtaury.cura.ui.components.CuraFloatingActionBar
+import com.celtaury.cura.ui.components.CuraHeroBadge
+import com.celtaury.cura.ui.components.CuraLoadingState
+import com.celtaury.cura.ui.components.CuraMediaThumb
+import com.celtaury.cura.ui.components.CuraStatusState
+import com.celtaury.cura.ui.components.CuraTopBar
+import com.celtaury.cura.ui.components.curaCardBorder
+import com.celtaury.cura.ui.components.rememberCuraHaptics
 import com.celtaury.cura.ui.deck.DeckCard
+import com.celtaury.cura.ui.deck.DeckGlowState
+import com.celtaury.cura.ui.deck.DeckRoundAction
+import com.celtaury.cura.ui.deck.DeckSideGlow
 import com.celtaury.cura.ui.deck.SwipeActionItem
 import com.celtaury.cura.ui.deck.ViewModeToggle
 import com.celtaury.cura.ui.preview.MediaPreviewDialog
-import com.celtaury.cura.ui.theme.InterBlack
+import com.celtaury.cura.ui.theme.CuraDesign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 
 /** Social type chips — Scanner keys stay English, only the label translates. */
 private fun typeLabelRes(type: String): Int = when (type) {
@@ -133,6 +130,12 @@ private fun typeLabelRes(type: String): Int = when (type) {
  *  even when private, so every file owns a uniquely-named type. */
 private data class SocialPendingKeep(val item: MediaItem, val wasQueued: Boolean)
 
+private data class SocialDeckDecision(
+    val item: MediaItem,
+    val action: String,
+    val wasQueued: Boolean
+)
+
 @Composable
 fun SocialCleanerScreen(onBack: () -> Unit, onNavigate: (String) -> Unit) {
     PermissionGate(
@@ -148,6 +151,7 @@ fun SocialCleanerScreen(onBack: () -> Unit, onNavigate: (String) -> Unit) {
 private fun SocialCleanerContent(onBack: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberCuraHaptics()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -156,16 +160,12 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
     var selectedType by remember { mutableStateOf("All") }
     var queuedUris by remember { mutableStateOf(DeleteQueuePrefs.getQueue(context, "social")) }
     var previewItem by remember { mutableStateOf<MediaItem?>(null) }
-    // Resolved at composition for non-composable callbacks (snackbar labels).
     val undoLabel = stringResource(R.string.common_btn_undo)
 
-    // List ⇄ deck view (Batch H) + deck cursor state. The cursor never
-    // advances by hand: every judgement removes the current card from the
-    // pool (keep → the item leaves `items`; clean → the uri joins
-    // deckJudged), so the next card slides into place on its own.
     var deckView by remember { mutableStateOf(DeckPrefs.isDeck(context, "social")) }
     var deckCursor by remember { mutableStateOf(0) }
     var deckJudged by remember { mutableStateOf(setOf<String>()) }
+    var deckHistory by remember { mutableStateOf(listOf<SocialDeckDecision>()) }
 
     LaunchedEffect(Unit) {
         items = withContext(Dispatchers.IO) {
@@ -240,12 +240,45 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
         }
     }
 
-    // Confirmable delete with preview sheet
+    fun deckDecide(item: MediaItem, action: String) {
+        val uriStr = item.uri.toString()
+        val wasQueued = uriStr in queuedUris
+        if (action == "kept") {
+            KeepSafe.add(context, item.uri, "WhatsApp")
+            SuggestionEngine.observe(item, "kept")
+            items = items.filter { it.uri != item.uri }
+            queuedUris = queuedUris - uriStr
+        } else {
+            deckJudged = deckJudged + uriStr
+            queuedUris = queuedUris + uriStr
+        }
+        deckHistory = deckHistory + SocialDeckDecision(item, action, wasQueued)
+    }
+
+    fun undoDeck() {
+        val last = deckHistory.lastOrNull() ?: return
+        deckHistory = deckHistory.dropLast(1)
+        val uriStr = last.item.uri.toString()
+        if (last.action == "kept") {
+            KeepSafe.remove(context, last.item.uri)
+            SuggestionEngine.forget(last.item)
+            if (items.none { it.uri == last.item.uri }) {
+                items = (items + last.item).sortedByDescending { it.dateAddedSec }
+            }
+            if (last.wasQueued) {
+                queuedUris = queuedUris + uriStr
+            }
+        } else {
+            deckJudged = deckJudged - uriStr
+            if (!last.wasQueued) {
+                queuedUris = queuedUris - uriStr
+            }
+        }
+    }
+
     val confirmDelete = rememberConfirmableDelete(
         onCleaned = { cleaned ->
-            commitKeeps()   // cleaned items are gone for good — a stale keep-undo must not resurrect them
-            // Only what Android actually deleted leaves the screen and the
-            // counter; denied items stay listed AND queued for another try.
+            commitKeeps()
             val granted = cleaned.map { it.uri.toString() }.toSet()
             val freedBytes = cleaned.sumOf { it.sizeBytes }
 
@@ -255,6 +288,8 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
 
             items = items.filter { it.uri.toString() !in granted }
             queuedUris = queuedUris - granted
+            deckJudged = deckJudged - granted
+            deckHistory = deckHistory.filterNot { it.item.uri.toString() in granted }
             Toast.makeText(context, context.getString(R.string.common_cleaned_ok), Toast.LENGTH_SHORT).show()
         }
     )
@@ -302,90 +337,34 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
             )
         },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            stringResource(R.string.soc_title),
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = InterBlack
-                        )
-                        Text(
-                            stringResource(R.string.soc_hint),
-                            fontSize = 12.sp,
-                            color = cs.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back_cd))
-                    }
-                },
+            CuraTopBar(
+                title = stringResource(R.string.soc_title),
+                subtitle = stringResource(R.string.soc_hint),
+                onBack = onBack,
                 actions = {
                     if (!loading && items.isNotEmpty()) {
                         ViewModeToggle(route = "social") { deckView = it }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background)
+                }
             )
         }
     ) { padding ->
         Crossfade(targetState = loading, label = "social_loading") { isLoading ->
             if (isLoading) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(64.dp),
-                        color = cs.primary,
-                        trackColor = cs.surfaceVariant
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    Text(
-                        stringResource(R.string.soc_loading),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = cs.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.common_ks_never),
-                        fontSize = 12.sp,
-                        color = cs.onSurfaceVariant
-                    )
-                }
+                CuraLoadingState(
+                    message = stringResource(R.string.soc_loading),
+                    subMessage = stringResource(R.string.common_ks_never),
+                    modifier = Modifier.padding(padding)
+                )
             } else if (items.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text("💬✨", fontSize = 54.sp)
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        stringResource(R.string.soc_tidy),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.soc_none),
-                        color = cs.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(24.dp))
-                    Button(
-                        onClick = onBack,
-                        shape = CircleShape
-                    ) {
-                        Text(stringResource(R.string.common_back_home))
-                    }
-                }
+                CuraStatusState(
+                    icon = Icons.AutoMirrored.Filled.Message,
+                    title = stringResource(R.string.soc_tidy),
+                    subtitle = stringResource(R.string.soc_none),
+                    modifier = Modifier.padding(padding),
+                    primaryLabel = stringResource(R.string.common_back_home),
+                    onPrimaryClick = onBack
+                )
             } else {
                 Box(
                     modifier = Modifier
@@ -408,7 +387,10 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
                                 val count = if (type == "All") items.size else buckets[type]?.size ?: 0
                                 FilterChip(
                                     selected = selectedType == type,
-                                    onClick = { selectedType = type },
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedType = type
+                                    },
                                     label = { Text("${stringResource(typeLabelRes(type))} ($count)") },
                                     shape = CircleShape,
                                     colors = FilterChipDefaults.filterChipColors(
@@ -424,14 +406,9 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
                         // ── Summary Header Card ──
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = cs.surface
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                cs.outlineVariant.copy(alpha = 0.35f)
-                            )
+                            shape = RoundedCornerShape(CuraDesign.radiusCardLg),
+                            colors = CardDefaults.cardColors(containerColor = cs.surface),
+                            border = curaCardBorder()
                         ) {
                             Row(
                                 modifier = Modifier
@@ -455,8 +432,7 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        // Union / subtract the SHOWN items only —
-                                        // never wipe queued items from other tabs.
+                                        haptics.click()
                                         val shown = displayedItems.map { it.uri.toString() }.toSet()
                                         queuedUris = if (shown.isNotEmpty() && shown.all { it in queuedUris }) {
                                             queuedUris - shown
@@ -530,6 +506,7 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
+                                                haptics.click()
                                                 queuedUris = if (isQueued) {
                                                     queuedUris - item.uri.toString()
                                                 } else {
@@ -546,51 +523,13 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
                                                 .padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            // Thumbnail (clickable for instant Apple Quick Look preview)
                                             val type = Scanner.socialTypeOf(item)
-                                            val isVisual = type == "Images" || type == "Videos" || type == "Stickers"
-                                            if (isVisual) {
-                                                AsyncImage(
-                                                    model = item.uri,
-                                                    contentDescription = item.displayName,
-                                                    modifier = Modifier
-                                                        .size(56.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .clickable { previewItem = item },
-                                                    contentScale = ContentScale.Crop
-                                                )
-                                            } else if (type == "Audio") {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(56.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .background(cs.secondaryContainer)
-                                                        .clickable { previewItem = item },
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.PlayCircle,
-                                                        contentDescription = null,
-                                                        tint = cs.onSecondaryContainer,
-                                                        modifier = Modifier.size(28.dp)
-                                                    )
-                                                }
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(56.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .background(cs.surfaceVariant)
-                                                        .clickable { previewItem = item },
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Description,
-                                                        contentDescription = null,
-                                                        tint = cs.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
+                                            CuraMediaThumb(
+                                                item = item,
+                                                size = 56.dp,
+                                                cornerRadius = 14.dp,
+                                                onClick = { previewItem = item }
+                                            )
 
                                             Spacer(Modifier.width(14.dp))
 
@@ -650,171 +589,157 @@ private fun SocialCleanerContent(onBack: () -> Unit) {
                             }
                         }
                         } else {
-                            // ── Deck mode (Batch H): judge this tab as cards —
-                            // same height-derived sizing as every deck.
-                            BoxWithConstraints(
+                            val deckItems = displayedItems.filter { it.uri.toString() !in deckJudged }
+                            val currentCard = deckItems.getOrNull(deckCursor)
+                            val glowState = remember { DeckGlowState() }
+                            LaunchedEffect(currentCard?.uri) { glowState.kill() }
+
+                            Column(
                                 modifier = Modifier
+                                    .weight(1f)
                                     .fillMaxWidth()
-                                    .weight(1f),
-                                contentAlignment = Alignment.Center
+                                    .padding(bottom = 92.dp)
                             ) {
-                                val cardHeight = minOf(maxHeight - 24.dp, (maxWidth - 48.dp) / 0.72f)
-                                val deckCardWidth = cardHeight * 0.72f
-                                val deckItems = displayedItems.filter { it.uri.toString() !in deckJudged }
-                                val currentCard = deckItems.getOrNull(deckCursor)
-                                if (currentCard == null) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Text("✨", fontSize = 44.sp)
-                                        Spacer(Modifier.height(10.dp))
-                                        Text(
-                                            stringResource(R.string.soc_deck_done),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            stringResource(R.string.soc_deck_done_hint),
-                                            fontSize = 12.sp,
-                                            color = cs.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                } else {
-                                    // next two peeking behind — same stack as every deck
-                                    for (depth in 2 downTo 1) {
-                                        val next = deckItems.getOrNull(deckCursor + depth)
-                                        if (next != null) {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val cardHeight = minOf(maxHeight - 16.dp, (maxWidth - 36.dp) / 0.72f)
+                                    val deckCardWidth = cardHeight * 0.72f
+                                    DeckSideGlow(state = glowState)
+                                    if (currentCard == null) {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            CuraHeroBadge(
+                                                icon = Icons.Default.CheckCircle,
+                                                containerColor = cs.tertiaryContainer,
+                                                contentColor = cs.onTertiaryContainer,
+                                                size = 68.dp,
+                                                iconSize = 32.dp
+                                            )
+                                            Spacer(Modifier.height(14.dp))
+                                            Text(
+                                                stringResource(R.string.soc_deck_done),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                stringResource(R.string.soc_deck_done_hint),
+                                                fontSize = 12.sp,
+                                                color = cs.onSurfaceVariant,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            )
+                                        }
+                                    } else {
+                                        for (depth in 2 downTo 1) {
+                                            val next = deckItems.getOrNull(deckCursor + depth)
+                                            if (next != null) {
+                                                DeckCard(
+                                                    item = next,
+                                                    modifier = Modifier
+                                                        .width(deckCardWidth)
+                                                        .aspectRatio(0.72f)
+                                                        .graphicsLayer {
+                                                            val shrink = 1f - 0.05f * depth
+                                                            scaleX = shrink
+                                                            scaleY = shrink
+                                                            translationY = 40f * depth
+                                                            alpha = 1f - 0.25f * depth
+                                                        },
+                                                    interactive = false,
+                                                    onDecide = { _, _ -> },
+                                                    onPreview = { previewItem = it }
+                                                )
+                                            }
+                                        }
+                                        key(currentCard.uri) {
                                             DeckCard(
-                                                item = next,
+                                                item = currentCard,
                                                 modifier = Modifier
                                                     .width(deckCardWidth)
-                                                    .aspectRatio(0.72f)
-                                                    .graphicsLayer {
-                                                        val shrink = 1f - 0.05f * depth
-                                                        scaleX = shrink
-                                                        scaleY = shrink
-                                                        translationY = 40f * depth
-                                                        alpha = 1f - 0.25f * depth
-                                                    },
-                                                interactive = false,
-                                                onDecide = { _, _ -> },
-                                                onPreview = { previewItem = it }
+                                                    .aspectRatio(0.72f),
+                                                interactive = true,
+                                                onDecide = { item, action -> deckDecide(item, action) },
+                                                onPreview = { previewItem = it },
+                                                onDragProgress = { glowState.onDrag(it) }
                                             )
                                         }
                                     }
-                                    key(currentCard.uri) {
-                                        DeckCard(
-                                            item = currentCard,
-                                            modifier = Modifier
-                                                .width(deckCardWidth)
-                                                .aspectRatio(0.72f),
-                                            interactive = true,
-                                            onDecide = { item, action ->
-                                                if (action == "kept") {
-                                                    // keepItemSafe drops the item from the
-                                                    // pool itself; the volley-undo snackbar
-                                                    // still rolls it back into place
-                                                    keepItemSafe(item)
-                                                } else {
-                                                    // the card leaves the deck by joining the
-                                                    // judged set; the action bar's
-                                                    // Delete-selected button purges it
-                                                    deckJudged = deckJudged + item.uri.toString()
-                                                    queuedUris = queuedUris + item.uri.toString()
-                                                }
-                                            },
-                                            onPreview = { previewItem = it }
-                                        )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    DeckRoundAction(
+                                        label = stringResource(R.string.deck_row_clean),
+                                        color = cs.error,
+                                        size = 56.dp,
+                                        onClick = { currentCard?.let { deckDecide(it, "queued") } },
+                                        enabled = currentCard != null,
+                                        hapticOnClick = { it.reject() }
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, tint = cs.error)
+                                    }
+                                    DeckRoundAction(
+                                        label = stringResource(R.string.deck_row_undo),
+                                        color = cs.onSurfaceVariant,
+                                        size = 44.dp,
+                                        onClick = ::undoDeck,
+                                        enabled = deckHistory.isNotEmpty()
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = cs.onSurfaceVariant)
+                                    }
+                                    DeckRoundAction(
+                                        label = stringResource(R.string.deck_row_keep),
+                                        color = cs.primary,
+                                        size = 64.dp,
+                                        filled = true,
+                                        onClick = { currentCard?.let { deckDecide(it, "kept") } },
+                                        enabled = currentCard != null,
+                                        hapticOnClick = { it.confirm() }
+                                    ) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = cs.onPrimary)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // ── Persistent Floating Action Bar (Delete Queued / Queue All) ──
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .fillMaxWidth()
-                            .shadow(14.dp, CircleShape),
-                        shape = CircleShape,
-                        colors = CardDefaults.cardColors(containerColor = cs.surface),
-                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    if (queuedUris.isNotEmpty())
-                                        stringResource(R.string.common_n_queued, queuedUris.size)
-                                    else
-                                        pluralStringResource(R.plurals.common_items_n, displayedItems.size, displayedItems.size),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = if (queuedUris.isNotEmpty()) cs.error else cs.onSurface
-                                )
-                                Text(
-                                    if (queuedUris.isNotEmpty())
-                                        humanBytes(queuedBytes)
-                                    else
-                                        humanBytes(displayedItems.sumOf { it.sizeBytes }),
-                                    fontSize = 12.sp,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-
+                    // ── Persistent Floating Action Bar (Delete Queued / Select All) ──
+                    CuraFloatingActionBar(
+                        title = if (queuedUris.isNotEmpty())
+                            stringResource(R.string.common_n_queued, queuedUris.size)
+                        else
+                            pluralStringResource(R.plurals.common_items_n, displayedItems.size, displayedItems.size),
+                        subtitle = if (queuedUris.isNotEmpty())
+                            humanBytes(queuedBytes)
+                        else
+                            humanBytes(displayedItems.sumOf { it.sizeBytes }),
+                        isQueueActive = queuedUris.isNotEmpty(),
+                        primaryLabel = if (queuedUris.isNotEmpty())
+                            stringResource(R.string.soc_delete_selected, queuedUris.size)
+                        else
+                            stringResource(R.string.common_select_all),
+                        primaryIcon = if (queuedUris.isNotEmpty()) Icons.Default.Delete else Icons.Default.Check,
+                        onPrimaryClick = {
                             if (queuedUris.isNotEmpty()) {
-                                Button(
-                                    onClick = {
-                                        confirmDelete(queuedItemsList)
-                                    },
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = cs.error
-                                    )
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = stringResource(R.string.common_delete_btn),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        stringResource(R.string.soc_delete_selected, queuedUris.size),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                                confirmDelete(queuedItemsList)
                             } else {
-                                Button(
-                                    onClick = {
-                                        queuedUris = displayedItems.map { it.uri.toString() }.toSet()
-                                    },
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = cs.primary
-                                    )
-                                ) {
-                                    Icon(
-                                        Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.common_select_all), fontWeight = FontWeight.Bold)
-                                }
+                                queuedUris = displayedItems.map { it.uri.toString() }.toSet()
                             }
-                        }
-                    }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
                 }
             }
         }
