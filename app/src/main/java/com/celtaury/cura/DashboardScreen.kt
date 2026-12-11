@@ -188,7 +188,7 @@ fun DashboardScreen(onNavigate: (String) -> Unit) {
             val storageDef = async(Dispatchers.IO) { getDeviceStorageInfo(context) }
             val pickDef = async { SuggestionEngine.pick(context) }
             val peekDef = async(Dispatchers.IO) {
-                if (hasAccess) Scanner.galleryDeck(context).take(2) else emptyList()
+                if (hasAccess) Scanner.galleryPeek(context, limit = 2) else emptyList()
             }
             savedBytes = savedDef.await()
             storageInfo = storageDef.await()

@@ -249,7 +249,31 @@ private fun DeckContent(
     val snack = remember { SnackbarHostState() }
     val haptics = rememberCuraHaptics()
 
-    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var allItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    val isMonthlyDeck = route != "large_files"
+    val monthBuckets = remember(allItems, isMonthlyDeck) {
+        if (!isMonthlyDeck) {
+            emptyList()
+        } else {
+            val byKey = LinkedHashMap<String, MutableList<MediaItem>>()
+            allItems.forEach { m ->
+                byKey.getOrPut(Scanner.monthKeyOf(m)) { mutableListOf() }.add(m)
+            }
+            byKey.entries.sortedBy { it.key }
+                .map { (k, list) -> k to list.toList() }
+        }
+    }
+    var activeMonthKey by remember { mutableStateOf<String?>(null) }
+    val items = remember(allItems, monthBuckets, activeMonthKey, isMonthlyDeck) {
+        if (isMonthlyDeck) {
+            monthBuckets.firstOrNull { it.first == activeMonthKey }?.second ?: emptyList()
+        } else {
+            allItems
+        }
+    }
+    val itemIndexByUri = remember(items) {
+        items.withIndex().associate { (i, m) -> m.uri.toString() to i }
+    }
     var loading by remember { mutableStateOf(true) }
     var index by remember { mutableStateOf(0) }
     var queue by remember { mutableStateOf(listOf<MediaItem>()) }
@@ -270,46 +294,29 @@ private fun DeckContent(
     // burst's representative uri. Cleared when the verdict is applied.
     val burstKeepPrefs = remember { mutableStateMapOf<String, Set<String>>() }
 
-    // Per-month slices of the deck (#7): month key → where its cards live.
-    // Batch I: keyed by CAPTURE month (monthKeyOf(item)) — DATE_ADDED is the
-    // copy day on migrated libraries and collapsed every file into one
-    // bucket, which hid the picker and disabled swipe-up entirely.
-    val monthSlices = remember(items) {
-        val byKey = LinkedHashMap<String, MutableList<Int>>()
-        items.forEachIndexed { i, m ->
-            byKey.getOrPut(Scanner.monthKeyOf(m)) { mutableListOf() }.add(i)
+    // Per-month slices of the deck (#7): every calendar month in the deck
+    // stays reachable in MonthSidebar (all years, never truncated).
+    val monthSlices = remember(allItems, monthBuckets, isMonthlyDeck) {
+        if (isMonthlyDeck) {
+            monthBuckets.map { (k, list) -> MonthSlice(k, list.indices.toList()) }
+        } else {
+            val byKey = LinkedHashMap<String, MutableList<Int>>()
+            allItems.forEachIndexed { i, m ->
+                byKey.getOrPut(Scanner.monthKeyOf(m)) { mutableListOf() }.add(i)
+            }
+            byKey.entries.sortedBy { it.key }
+                .map { (k, idxs) -> MonthSlice(k, idxs.toList()) }
         }
-        byKey.entries.sortedBy { it.key }
-            .map { (k, idxs) -> MonthSlice(k, idxs.toList()) }
     }
 
     // Burst groups (Batch H, gallery deck): uri → the burst it belongs to.
-    // Consecutive camera shots sharing a moment judge as ONE card — the
-    // badge on the card says how many, one swipe decides them all.
-    // Batch M: computed ASYNC inside the load effect — look-alike chains
-    // decode tiny thumbnails, which must never run during composition.
+    // Scoped to the ACTIVE month so look-alike dHash budgets never burn out
+    // on older years and skip recent months.
     var burstIndex by remember { mutableStateOf<Map<String, List<MediaItem>>>(emptyMap()) }
 
     // Month-end gate (Batch H): the month key that was just finished, or
-    // null while no gate is showing. Set by monthGateCheck() when a
-    // decision crosses into a new month.
+    // null while no gate is showing.
     var monthGate by remember { mutableStateOf<String?>(null) }
-
-    fun monthGateCheck(judgedLast: MediaItem) {
-        // 1.0.3 (user report: "swipe delete accidentally, it switched month,
-        // undo untappable"): the gate is a CHRONOLOGICAL-deck feature. The
-        // Large Files deck is sorted by SIZE, so months are scattered across
-        // the order — the gate fired on nearly every swipe ("it switched
-        // month") and its "Later" button exited the deck, which used to kill
-        // the session-only undo history. Size-sorted decks skip the gate.
-        if (route == "large_files") return
-        val next = items.getOrNull(index) ?: return
-        if (Scanner.monthKeyOf(judgedLast) !=
-            Scanner.monthKeyOf(next)
-        ) {
-            monthGate = Scanner.monthKeyOf(judgedLast)
-        }
-    }
 
     // List ⇄ deck view (Batch H): Large Files can be judged as rows too.
     var deckView by remember { mutableStateOf(DeckPrefs.isDeck(context, route)) }
@@ -321,33 +328,109 @@ private fun DeckContent(
                 ?.filter { !KeepSafe.contains(context, it.uri) }
                 ?: emptyList()
         }
-        // Batch M: burst groups over the loaded deck — naming rules plus the
-        // new look-alike chains (suspend, IO, dHash-cached, so re-entering
-        // the deck re-groups instantly). One card per burst in every mode.
-        val groups = if (route == "deck_gallery") {
-            PhotoMind.burstGroupsOf(context, loaded)
-        } else {
-            emptyList()
-        }
         val savedIndex = DeckPrefs.index(context, route)
         val savedQueueUris = DeckPrefs.queue(context, route).toSet()
         val restoredQueue = loaded.filter { it.uri.toString() in savedQueueUris }
-        index = savedIndex.coerceIn(0, loaded.size)
-        queue = restoredQueue
-        // 1.0.3: undo survives exits (the month gate's "Later", recents).
-        history = DeckPrefs.historyRaw(context, route)
-            ?.let { historyFromJson(it, loaded.associateBy { m -> m.uri.toString() }) }
-            ?: emptyList()
-        items = loaded
-        burstIndex = groups
-            .flatMap { g -> g.map { m -> m.uri.toString() to g } }
-            .toMap()
-        resumedAt = if (savedIndex in 1 until loaded.size) savedIndex else -1
-        loading = false
-        phase = when {
-            loaded.isEmpty() -> "empty"
-            index >= loaded.size -> if (queue.isNotEmpty()) "summary" else "empty"
-            else -> "deck"
+        val byUri = loaded.associateBy { it.uri.toString() }
+
+        if (isMonthlyDeck) {
+            val buckets = LinkedHashMap<String, MutableList<MediaItem>>().apply {
+                loaded.forEach { m -> getOrPut(Scanner.monthKeyOf(m)) { mutableListOf() }.add(m) }
+            }.entries.sortedBy { it.key }.map { (k, list) -> k to list.toList() }
+
+            val savedMonth = DeckPrefs.month(context, route)
+            val savedUri = DeckPrefs.resumeUri(context, route)
+
+            var targetBucketIdx = if (savedMonth != null) {
+                buckets.indexOfFirst { it.first == savedMonth }
+            } else -1
+            var targetIdx = 0
+
+            if (targetBucketIdx >= 0) {
+                val bItems = buckets[targetBucketIdx].second
+                val byResumeUri = savedUri?.let { u ->
+                    bItems.indexOfFirst { it.uri.toString() == u }
+                } ?: -1
+                if (byResumeUri >= 0) {
+                    targetIdx = byResumeUri
+                } else if (savedIndex >= bItems.size && targetBucketIdx + 1 < buckets.size) {
+                    targetBucketIdx += 1
+                    targetIdx = 0
+                } else {
+                    targetIdx = savedIndex.coerceIn(0, bItems.size)
+                }
+            } else if (buckets.isNotEmpty()) {
+                val legacyItem = loaded.getOrNull(savedIndex)
+                if (legacyItem != null) {
+                    val mKey = Scanner.monthKeyOf(legacyItem)
+                    val bIdx = buckets.indexOfFirst { it.first == mKey }.coerceAtLeast(0)
+                    targetBucketIdx = bIdx
+                    val bItems = buckets[bIdx].second
+                    targetIdx = bItems.indexOfFirst { it.uri == legacyItem.uri }.coerceAtLeast(0)
+                } else if (savedIndex >= loaded.size && loaded.isNotEmpty()) {
+                    targetBucketIdx = buckets.lastIndex
+                    targetIdx = buckets.last().second.size
+                } else {
+                    targetBucketIdx = 0
+                    targetIdx = 0
+                }
+            }
+
+            val resolvedBucket = buckets.getOrNull(targetBucketIdx)
+            val initialItems = resolvedBucket?.second ?: emptyList()
+            val groups = if (route == "deck_gallery" && initialItems.isNotEmpty()) {
+                PhotoMind.burstGroupsOf(context, initialItems)
+            } else {
+                emptyList()
+            }
+
+            activeMonthKey = resolvedBucket?.first
+            index = targetIdx
+            queue = restoredQueue
+            history = DeckPrefs.historyRaw(context, route)
+                ?.let { historyFromJson(it, byUri) }
+                ?: emptyList()
+            allItems = loaded
+            burstIndex = groups
+                .flatMap { g -> g.map { m -> m.uri.toString() to g } }
+                .toMap()
+            resumedAt = if (targetIdx in 1 until initialItems.size) targetIdx else -1
+            loading = false
+            phase = when {
+                loaded.isEmpty() -> "empty"
+                resolvedBucket == null || targetIdx >= initialItems.size ->
+                    if (queue.isNotEmpty()) "summary" else "empty"
+                else -> "deck"
+            }
+        } else {
+            index = savedIndex.coerceIn(0, loaded.size)
+            queue = restoredQueue
+            // 1.0.3: undo survives exits (the month gate's "Later", recents).
+            history = DeckPrefs.historyRaw(context, route)
+                ?.let { historyFromJson(it, byUri) }
+                ?: emptyList()
+            allItems = loaded
+            burstIndex = emptyMap()
+            resumedAt = if (savedIndex in 1 until loaded.size) savedIndex else -1
+            loading = false
+            phase = when {
+                loaded.isEmpty() -> "empty"
+                index >= loaded.size -> if (queue.isNotEmpty()) "summary" else "empty"
+                else -> "deck"
+            }
+        }
+    }
+
+    // Recompute bursts whenever the user switches to a different month in deck_gallery.
+    LaunchedEffect(route, activeMonthKey, items, loading) {
+        if (!loading && route == "deck_gallery") {
+            burstIndex = if (items.isNotEmpty()) {
+                PhotoMind.burstGroupsOf(context, items)
+                    .flatMap { g -> g.map { m -> m.uri.toString() to g } }
+                    .toMap()
+            } else {
+                emptyMap()
+            }
         }
     }
 
@@ -361,10 +444,61 @@ private fun DeckContent(
         }
     }
 
-    fun persist() {
-        DeckPrefs.setIndex(context, route, index)
+    fun persist(
+        targetMonthKey: String? = activeMonthKey,
+        targetIndex: Int = index,
+        targetItems: List<MediaItem> = if (isMonthlyDeck) {
+            monthBuckets.firstOrNull { it.first == targetMonthKey }?.second ?: emptyList()
+        } else {
+            allItems
+        }
+    ) {
+        DeckPrefs.setIndex(context, route, targetIndex)
         DeckPrefs.setQueue(context, route, queue.map { it.uri.toString() })
         DeckPrefs.setHistoryRaw(context, route, historyToJson(history))
+        if (isMonthlyDeck) {
+            DeckPrefs.setMonth(context, route, targetMonthKey)
+            DeckPrefs.setResumeUri(
+                context,
+                route,
+                targetItems.getOrNull(targetIndex)?.uri?.toString()
+            )
+        }
+    }
+
+    fun advanceDeck(nextIndex: Int) {
+        if (!isMonthlyDeck) {
+            index = nextIndex
+            persist(targetIndex = nextIndex)
+            phase = if (index >= items.size) {
+                if (queue.isNotEmpty()) "summary" else "empty"
+            } else "deck"
+            return
+        }
+        if (nextIndex < items.size) {
+            index = nextIndex
+            persist(targetMonthKey = activeMonthKey, targetIndex = nextIndex)
+            phase = "deck"
+        } else {
+            val curPos = monthBuckets.indexOfFirst { it.first == activeMonthKey }
+            val nextBucket = if (curPos >= 0) monthBuckets.getOrNull(curPos + 1) else null
+            if (nextBucket != null) {
+                monthGate = activeMonthKey
+                activeMonthKey = nextBucket.first
+                index = 0
+                resumedAt = -1
+                persist(
+                    targetMonthKey = nextBucket.first,
+                    targetIndex = 0,
+                    targetItems = nextBucket.second
+                )
+                phase = "deck"
+            } else {
+                index = nextIndex
+                persist(targetMonthKey = activeMonthKey, targetIndex = nextIndex)
+                phase = if (queue.isNotEmpty()) "summary" else "empty"
+            }
+        }
     }
 
     fun decide(item: MediaItem, action: String) {
@@ -380,8 +514,8 @@ private fun DeckContent(
         // shot of the burst the current card belongs to. All members share
         // the verdict; undo rewinds the whole burst as one decision.
         val burst = burstIndex[item.uri.toString()]
-            ?.filter { m -> items.indexOfFirst { it.uri == m.uri } >= index }
-            ?.sortedBy { m -> items.indexOfFirst { it.uri == m.uri } }
+            ?.filter { m -> (itemIndexByUri[m.uri.toString()] ?: -1) >= index }
+            ?.sortedBy { m -> itemIndexByUri[m.uri.toString()] ?: Int.MAX_VALUE }
             .orEmpty()
         // Batch M hotfix: a burst is never bulk-cleaned by ONE action — a
         // Clean button or a list row lands here too, and one misflick must
@@ -401,12 +535,8 @@ private fun DeckContent(
             }
         }
         history = history + DeckDecision(item, action, if (burst.size > 1) burst else emptyList())
-        index = members.maxOf { m -> items.indexOfFirst { it.uri == m.uri } + 1 }
-        persist()
-        monthGateCheck(members.last())
-        phase = if (index >= items.size) {
-            if (queue.isNotEmpty()) "summary" else "empty"
-        } else "deck"
+        val nextIndex = members.maxOf { m -> (itemIndexByUri[m.uri.toString()] ?: index) + 1 }
+        advanceDeck(nextIndex)
     }
 
     fun undo() {
@@ -434,10 +564,21 @@ private fun DeckContent(
                 KeepSafe.remove(context, m.uri)
             }
         }
-        index = members.minOf { m -> items.indexOfFirst { it.uri == m.uri } }
-            .coerceAtLeast(0)
+        val targetMonthKey = if (isMonthlyDeck) Scanner.monthKeyOf(last.item) else activeMonthKey
+        val targetItems = if (isMonthlyDeck) {
+            monthBuckets.firstOrNull { it.first == targetMonthKey }?.second ?: items
+        } else {
+            allItems
+        }
+        val targetIdx = members.mapNotNull { m ->
+            val u = m.uri.toString()
+            targetItems.indexOfFirst { it.uri.toString() == u }.takeIf { it >= 0 }
+        }.minOrNull() ?: 0
+        if (isMonthlyDeck) activeMonthKey = targetMonthKey
+        monthGate = null
+        index = targetIdx
         history = history.dropLast(1)
-        persist()
+        persist(targetMonthKey = targetMonthKey, targetIndex = targetIdx, targetItems = targetItems)
         phase = "deck"
         // 1.0.3: an undone keep must REAPPEAR in list mode.
         listKeptHide = KeepSafe.all(context)
@@ -473,6 +614,17 @@ private fun DeckContent(
         sessionSaved += bytes
         val grantedUris = cleaned.map { it.uri }.toSet()
         queue = queue.filterNot { it.uri in grantedUris }
+        val currentUri = items.getOrNull(index)?.uri
+        val updatedAll = allItems.filterNot { it.uri in grantedUris }
+        allItems = updatedAll
+        if (isMonthlyDeck && currentUri != null && currentUri !in grantedUris) {
+            val remainingInMonth = updatedAll.filter { Scanner.monthKeyOf(it) == activeMonthKey }
+            val newIdx = remainingInMonth.indexOfFirst { it.uri == currentUri }
+            if (newIdx >= 0) index = newIdx
+        } else if (!isMonthlyDeck && currentUri != null && currentUri !in grantedUris) {
+            val newIdx = updatedAll.indexOfFirst { it.uri == currentUri }
+            if (newIdx >= 0) index = newIdx
+        }
         history = emptyList()
         DeckPrefs.setHistoryRaw(context, route, null)
         DeckPrefs.setQueue(context, route, queue.map { it.uri.toString() })
@@ -501,12 +653,8 @@ private fun DeckContent(
                 rep, "mixed", members,
                 keepUris, deletes.map { it.uri.toString() }.toSet()
             )
-            index = members.maxOf { m -> items.indexOfFirst { it.uri == m.uri } + 1 }
-            persist()
-            monthGateCheck(members.last())
-            phase = if (index >= items.size) {
-                if (queue.isNotEmpty()) "summary" else "empty"
-            } else "deck"
+            val nextIndex = members.maxOf { m -> (itemIndexByUri[m.uri.toString()] ?: index) + 1 }
+            advanceDeck(nextIndex)
         }
         pickingBurst = null
         burstKeepPrefs.remove(members.first().uri.toString())
@@ -533,12 +681,7 @@ private fun DeckContent(
                     if (history.lastOrNull()?.item?.uri != item.uri) {
                         queue = queue + item
                         history = history + DeckDecision(item, "compressed")
-                        index += 1
-                        persist()
-                        monthGateCheck(item)
-                        phase = if (index >= items.size) {
-                            if (queue.isNotEmpty()) "summary" else "empty"
-                        } else "deck"
+                        advanceDeck(index + 1)
                     }
                     snack.showSnackbar(
                         context.getString(R.string.deck_comp_saved, humanBytes(res.savedBytes))
@@ -610,10 +753,17 @@ private fun DeckContent(
                         )
                     }
                     if (monthSlices.isNotEmpty()) {
-                        val curKey = items.getOrNull(index)
-                            ?.let { Scanner.monthKeyOf(it) }
+                        val curKey = if (isMonthlyDeck) {
+                            activeMonthKey
+                        } else {
+                            items.getOrNull(index)?.let { Scanner.monthKeyOf(it) }
+                        }
                         val curSlice = monthSlices.firstOrNull { s -> s.key == curKey }
-                        val curLeft = curSlice?.indexes?.count { p -> p >= index } ?: 0
+                        val curLeft = if (isMonthlyDeck) {
+                            (items.size - index).coerceAtLeast(0)
+                        } else {
+                            curSlice?.indexes?.count { p -> p >= index } ?: 0
+                        }
                         val curLabel = curSlice?.let { s -> monthLabelOf(s.key) } ?: ""
                         Row(
                             modifier = Modifier
@@ -767,28 +917,69 @@ private fun DeckContent(
     }
 
     // Month sidebar (Batch H): opens from the month pill OR a swipe UP on
-    // the card. Replaces the old bottom-sheet picker.
+    // the card. Shows every month in the library; jumping switches the
+    // active month window directly.
+    val activeMonthPos = monthBuckets.indexOfFirst { it.first == activeMonthKey }
     MonthSidebar(
         visible = pickerOpen,
         slices = monthSlices,
         currentIndex = index,
-        currentKey = items.getOrNull(index)?.let { Scanner.monthKeyOf(it) },
+        currentKey = if (isMonthlyDeck) activeMonthKey else items.getOrNull(index)?.let { Scanner.monthKeyOf(it) },
+        sliceDetail = { slice ->
+            if (isMonthlyDeck) {
+                val slicePos = monthSlices.indexOfFirst { it.key == slice.key }
+                when {
+                    slice.key == activeMonthKey -> stringResource(R.string.deck_here)
+                    slicePos > activeMonthPos -> stringResource(R.string.deck_n_to_judge, slice.indexes.size)
+                    else -> stringResource(R.string.deck_month_revisit)
+                }
+            } else {
+                val curKey = items.getOrNull(index)?.let { Scanner.monthKeyOf(it) }
+                val left = slice.indexes.count { it >= index }
+                when {
+                    slice.key == curKey -> stringResource(R.string.deck_here)
+                    left > 0 -> stringResource(R.string.deck_n_to_judge, left)
+                    else -> stringResource(R.string.deck_month_revisit)
+                }
+            }
+        },
+        detailColor = { slice ->
+            val csLocal = MaterialTheme.colorScheme
+            if (isMonthlyDeck) {
+                val slicePos = monthSlices.indexOfFirst { it.key == slice.key }
+                when {
+                    slice.key == activeMonthKey -> csLocal.onSurfaceVariant
+                    slicePos > activeMonthPos -> csLocal.primary
+                    else -> csLocal.tertiary
+                }
+            } else {
+                val curKey = items.getOrNull(index)?.let { Scanner.monthKeyOf(it) }
+                val left = slice.indexes.count { it >= index }
+                when {
+                    left > 0 && slice.key != curKey -> csLocal.primary
+                    slice.key != curKey -> csLocal.tertiary
+                    else -> csLocal.onSurfaceVariant
+                }
+            }
+        },
         onPick = { slice ->
             pickerOpen = false
-            // Batch I: month picking that actually PICKS — forward to the
-            // first un-judged card of a month ahead, or BACKWARD into a
-            // month already passed. 1.0.1 (user report: "the month picker
-            // did nothing"): the CURRENT month was both disabled AND a no-op
-            // (target == index short-circuited), so on a one-month library
-            // the whole drawer read as dead. Every row now acts — the
-            // current month REWINDS to its first card.
-            val forward = slice.indexes.filter { p -> p >= index }.minOrNull()
-            val target = if (forward == null || forward == index) {
-                slice.indexes.first()
-            } else forward
-            if (target != index) {
-                index = target
-                persist()
+            if (isMonthlyDeck) {
+                activeMonthKey = slice.key
+                index = 0
+                monthGate = null
+                resumedAt = -1
+                phase = "deck"
+                persist(targetMonthKey = slice.key, targetIndex = 0)
+            } else {
+                val forward = slice.indexes.filter { p -> p >= index }.minOrNull()
+                val target = if (forward == null || forward == index) {
+                    slice.indexes.first()
+                } else forward
+                if (target != index) {
+                    index = target
+                    persist()
+                }
             }
         },
         enabled = { true },

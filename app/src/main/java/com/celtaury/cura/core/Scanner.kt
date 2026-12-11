@@ -88,7 +88,7 @@ object Scanner {
         selection: String? = null,
         args: Array<String>? = null,
         order: String? = null,
-        limitInOrder: Boolean = false
+        maxResults: Int = Int.MAX_VALUE
     ): List<MediaItem> {
         val out = mutableListOf<MediaItem>()
         try {
@@ -105,7 +105,7 @@ object Scanner {
                         MediaStore.MediaColumns.RELATIVE_PATH
                     else MediaStore.MediaColumns.DATA
                 )
-                while (c.moveToNext()) {
+                while (out.size < maxResults && c.moveToNext()) {
                     out.add(
                         MediaItem(
                             id = c.getLong(iId),
@@ -252,12 +252,12 @@ object Scanner {
             }.filter { !isProtected(context, it) }
                 .distinctBy { it.uri }
                 .sortedBy { captureSecOf(it) }   // oldest SHOT first (Batch L: filename dates rescue EXIF-less files)
-                .take(600)
         }
 
     /**
-     * The gallery review deck (dashboard peek-card): everything, oldest first.
-     * Capped at 500 — a deck is for deciding, not for marathons.
+     * The gallery review deck: everything unprotected, oldest shot first.
+     * SwipeDeckScreen windows it by month so all years remain reachable
+     * without truncating the library.
      */
     suspend fun galleryDeck(context: Context): List<MediaItem> =
         withContext(Dispatchers.IO) {
@@ -274,7 +274,29 @@ object Scanner {
             all.filter { !isProtected(context, it) }
                 .distinctBy { it.uri }
                 .sortedBy { captureSecOf(it) }   // Batch I: oldest SHOT first, not oldest copy
-                .take(500)
+        }
+
+    /**
+     * Fast preview for the dashboard peek-card: avoids scanning and sorting
+     * the whole gallery just to display 2 preview thumbnails.
+     */
+    suspend fun galleryPeek(context: Context, limit: Int = 2): List<MediaItem> =
+        withContext(Dispatchers.IO) {
+            val maxRead = KeepSafe.all(context).size + 24
+            val all = mutableListOf<MediaItem>()
+            for (k in listOf("images", "video")) {
+                all += query(
+                    context,
+                    mediaUri(k),
+                    selection = "${MediaStore.MediaColumns.SIZE} > 0",
+                    order = "${MediaStore.MediaColumns.DATE_ADDED} ASC",
+                    maxResults = maxRead
+                )
+            }
+            all.filter { !isProtected(context, it) }
+                .distinctBy { it.uri }
+                .sortedBy { captureSecOf(it) }
+                .take(limit)
         }
 
     /** Stray .apk files (usually forgotten downloads). */
@@ -303,7 +325,7 @@ object Scanner {
                 selection = "${MediaStore.MediaColumns.SIZE} BETWEEN ? AND ?",
                 args = arrayOf((64 * 1024).toString(), (200L * 1024 * 1024).toString()),
                 order = "${MediaStore.MediaColumns.SIZE} DESC"
-            ).take(800)
+            ).filter { !isProtected(context, it) }.take(800)
             val sameSize = candidates.groupBy { it.sizeBytes }.filterValues { it.size > 1 }
             val toHash = sameSize.values.flatten().take(300)
             val byHash = HashMap<String, MutableList<MediaItem>>()
@@ -311,7 +333,7 @@ object Scanner {
                 val h = md5Of(context, item.uri) ?: continue
                 byHash.getOrPut(h) { mutableListOf() }.add(item)
             }
-            byHash.values.filter { it.size > 1 }.flatten().filter { !isProtected(context, it) }
+            byHash.values.filter { it.size > 1 }.flatten()
         }
 
     /**
@@ -399,7 +421,21 @@ object Scanner {
                 mediaUri("files"),
                 selection = selection,
                 args = ids.map { it.toString() }.toTypedArray()
-            ).sortedBy { byOrder[it.id] ?: Int.MAX_VALUE }
+            ).map { item ->
+                // Restore canonical collection URI (images/video/audio) so it
+                // matches KeepSafe, DeckPrefs.queue, and PhotoMind burst groups.
+                val baseUri = when {
+                    item.mime.startsWith("image/") -> mediaUri("images")
+                    item.mime.startsWith("video/") -> mediaUri("video")
+                    item.mime.startsWith("audio/") -> mediaUri("audio")
+                    else -> null
+                }
+                if (baseUri != null) {
+                    item.copy(uri = Uri.withAppendedPath(baseUri, item.id.toString()))
+                } else {
+                    item
+                }
+            }.sortedBy { byOrder[it.id] ?: Int.MAX_VALUE }
         }
 
     // ── misc ─────────────────────────────────────────────────────────

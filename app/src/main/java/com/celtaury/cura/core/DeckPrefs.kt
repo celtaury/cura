@@ -52,12 +52,32 @@ object DeckPrefs {
         }.apply()
     }
 
+    fun month(context: Context, deckId: String): String? =
+        prefs(context).getString("mo_$deckId", null)
+
+    fun setMonth(context: Context, deckId: String, monthKey: String?) {
+        prefs(context).edit().apply {
+            if (monthKey == null) remove("mo_$deckId") else putString("mo_$deckId", monthKey)
+        }.apply()
+    }
+
+    fun resumeUri(context: Context, deckId: String): String? =
+        prefs(context).getString("uri_$deckId", null)
+
+    fun setResumeUri(context: Context, deckId: String, uri: String?) {
+        prefs(context).edit().apply {
+            if (uri == null) remove("uri_$deckId") else putString("uri_$deckId", uri)
+        }.apply()
+    }
+
     /** Clear a deck's memory — used after a successful clean. */
     fun clear(context: Context, deckId: String) {
         prefs(context).edit()
             .remove("idx_$deckId")
             .remove("q_$deckId")
             .remove("h_$deckId")
+            .remove("mo_$deckId")
+            .remove("uri_$deckId")
             .apply()
     }
 

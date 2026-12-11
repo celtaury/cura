@@ -177,8 +177,14 @@ object PhotoMind {
      * shared pixel pass for everything the burst logic left unclaimed.
      * Single-flight + result-cached so repeat opens are instant.
      */
-    suspend fun scan(context: Context): PhotoFamilies = withContext(Dispatchers.IO) {
+    suspend fun scan(
+        context: Context,
+        excludeFromPixelPass: Set<String> = emptySet()
+    ): PhotoFamilies = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        if (excludeFromPixelPass.isNotEmpty()) {
+            return@withContext computeFamilies(appContext, excludeFromPixelPass)
+        }
         val sig = cacheSignature(appContext)
         cachedFamilies?.takeIf { isCacheValid(it, sig) }?.let { return@withContext it.families }
 
@@ -213,7 +219,10 @@ object PhotoMind {
         result
     }
 
-    private suspend fun computeFamilies(context: Context): PhotoFamilies {
+    private suspend fun computeFamilies(
+        context: Context,
+        excludeFromPixelPass: Set<String> = emptySet()
+    ): PhotoFamilies {
         val all = Scanner.imageInventory(context)
 
         // ── 1. burst groups — naming rules + Batch M look-alike chains ──
@@ -238,7 +247,10 @@ object PhotoMind {
         // ── 2. shared pixel pass (oldest first — old junk leads) ────
         if (cache.size > 4096) cache.clear()
         val candidates = all.asSequence()
-            .filter { it.uri.toString() !in claimed }
+            .filter {
+                val uri = it.uri.toString()
+                uri !in claimed && uri !in excludeFromPixelPass
+            }
             .filter { it.sizeBytes >= MIN_ANALYZE_BYTES && it.sizeBytes <= MAX_FILE_BYTES }
             .sortedBy { Scanner.captureSecOf(it) }
             .take(MAX_ANALYZE)

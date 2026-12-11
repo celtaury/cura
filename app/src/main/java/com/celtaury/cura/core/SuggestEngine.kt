@@ -112,7 +112,7 @@ object SuggestEngine {
         // afterwards so stable sort tie-breaking stays 100% deterministic.
         val (dupes, mind, shots, apks, oldMedia) = coroutineScope {
             val dupesDef = async { Scanner.duplicateImages(context) }
-            val mindDef = async { PhotoMind.scan(context) }
+            val mindDef = async { PhotoMind.scan(context, excludeFromPixelPass = judged) }
             val shotsDef = async { Scanner.oldScreenshots(context, minAgeDays = 30) }
             val apksDef = async { Scanner.apkFiles(context) }
             val oldDef = async { Scanner.oldMedia(context, minAgeDays = 60) }
