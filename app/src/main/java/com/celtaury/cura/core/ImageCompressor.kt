@@ -1,26 +1,125 @@
 package com.celtaury.cura.core
 
+import android.Manifest
 import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 1.0.1: the photo-compression engine, lifted out of CompressScreen.kt so the
  * DECK can compress a card in place ("compress button on all deck mode — more
  * granular control"). Same pipeline, one implementation: decode → exact
- * downscale → EXIF-rotate → best-effort re-encode → save one copy into
- * Pictures/Cura Compressed via MediaStore. CompressScreen keeps its preview
- * (compressPreview) on these same primitives, so the preview never lies.
+ * downscale → EXIF-rotate → best-effort re-encode → restore EXIF & capture
+ * date → save one copy into Pictures/Cura Compressed via MediaStore.
+ * CompressScreen keeps its preview (compressPreview) on these same primitives,
+ * so the preview never lies.
  *
  * The encoded bytes are measured once and the very same bytes are written to
  * the new row (the old code encoded twice, so the saved-size estimate could
  * drift from reality).
  */
 internal const val COMPRESS_TAG = "CuraCompress"
+
+/** EXIF tags copied from the original photo to the compressed JPEG.
+ *  Orientation, pixel dimensions, and embedded thumbnails are intentionally
+ *  omitted because the compressed bitmap is already rotated and resized. */
+private val PRESERVED_EXIF_TAGS = arrayOf(
+    // Capture date & timezone offsets
+    ExifInterface.TAG_DATETIME,
+    ExifInterface.TAG_DATETIME_ORIGINAL,
+    ExifInterface.TAG_DATETIME_DIGITIZED,
+    ExifInterface.TAG_SUBSEC_TIME,
+    ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+    ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+    ExifInterface.TAG_OFFSET_TIME,
+    ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+    ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+    // GPS / location
+    ExifInterface.TAG_GPS_LATITUDE,
+    ExifInterface.TAG_GPS_LATITUDE_REF,
+    ExifInterface.TAG_GPS_LONGITUDE,
+    ExifInterface.TAG_GPS_LONGITUDE_REF,
+    ExifInterface.TAG_GPS_ALTITUDE,
+    ExifInterface.TAG_GPS_ALTITUDE_REF,
+    ExifInterface.TAG_GPS_TIMESTAMP,
+    ExifInterface.TAG_GPS_DATESTAMP,
+    ExifInterface.TAG_GPS_PROCESSING_METHOD,
+    ExifInterface.TAG_GPS_SPEED,
+    ExifInterface.TAG_GPS_SPEED_REF,
+    ExifInterface.TAG_GPS_TRACK,
+    ExifInterface.TAG_GPS_TRACK_REF,
+    ExifInterface.TAG_GPS_IMG_DIRECTION,
+    ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+    ExifInterface.TAG_GPS_DEST_BEARING,
+    ExifInterface.TAG_GPS_DEST_BEARING_REF,
+    ExifInterface.TAG_GPS_AREA_INFORMATION,
+    ExifInterface.TAG_GPS_DOP,
+    ExifInterface.TAG_GPS_H_POSITIONING_ERROR,
+    // Camera, lens & shooting settings
+    ExifInterface.TAG_MAKE,
+    ExifInterface.TAG_MODEL,
+    ExifInterface.TAG_SOFTWARE,
+    ExifInterface.TAG_LENS_MAKE,
+    ExifInterface.TAG_LENS_MODEL,
+    ExifInterface.TAG_LENS_SPECIFICATION,
+    ExifInterface.TAG_BODY_SERIAL_NUMBER,
+    ExifInterface.TAG_LENS_SERIAL_NUMBER,
+    ExifInterface.TAG_CAMERA_OWNER_NAME,
+    ExifInterface.TAG_F_NUMBER,
+    ExifInterface.TAG_APERTURE_VALUE,
+    ExifInterface.TAG_EXPOSURE_TIME,
+    ExifInterface.TAG_SHUTTER_SPEED_VALUE,
+    ExifInterface.TAG_EXPOSURE_PROGRAM,
+    ExifInterface.TAG_EXPOSURE_MODE,
+    ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+    ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+    ExifInterface.TAG_ISO_SPEED,
+    ExifInterface.TAG_RECOMMENDED_EXPOSURE_INDEX,
+    ExifInterface.TAG_FOCAL_LENGTH,
+    ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+    ExifInterface.TAG_FLASH,
+    ExifInterface.TAG_WHITE_BALANCE,
+    ExifInterface.TAG_LIGHT_SOURCE,
+    ExifInterface.TAG_METERING_MODE,
+    ExifInterface.TAG_SCENE_CAPTURE_TYPE,
+    ExifInterface.TAG_SCENE_TYPE,
+    ExifInterface.TAG_DIGITAL_ZOOM_RATIO,
+    ExifInterface.TAG_CONTRAST,
+    ExifInterface.TAG_SATURATION,
+    ExifInterface.TAG_SHARPNESS,
+    ExifInterface.TAG_GAIN_CONTROL,
+    ExifInterface.TAG_SENSING_METHOD,
+    ExifInterface.TAG_FILE_SOURCE,
+    ExifInterface.TAG_CUSTOM_RENDERED,
+    ExifInterface.TAG_SUBJECT_DISTANCE,
+    ExifInterface.TAG_SUBJECT_DISTANCE_RANGE,
+    ExifInterface.TAG_MAX_APERTURE_VALUE,
+    ExifInterface.TAG_BRIGHTNESS_VALUE,
+    // Descriptions, attribution & color space
+    ExifInterface.TAG_IMAGE_DESCRIPTION,
+    ExifInterface.TAG_USER_COMMENT,
+    ExifInterface.TAG_ARTIST,
+    ExifInterface.TAG_COPYRIGHT,
+    ExifInterface.TAG_COLOR_SPACE,
+    ExifInterface.TAG_GAMMA,
+    ExifInterface.TAG_X_RESOLUTION,
+    ExifInterface.TAG_Y_RESOLUTION,
+    ExifInterface.TAG_RESOLUTION_UNIT
+)
 
 /** What one compression attempt ended up doing. "Already small" is only ever
  *  claimed when the pixels were readable and every quality step still failed
@@ -36,68 +135,181 @@ internal sealed interface CompressResult {
     data class Failed(val stage: String) : CompressResult
 }
 
-/** Decode → downscale → rotate → re-encode → save one copy into
- *  Pictures/Cura Compressed via MediaStore. Never touches the original. */
+/** Decode → downscale → rotate → re-encode → copy EXIF & capture date →
+ *  save one copy into Pictures/Cura Compressed via MediaStore. Never touches
+ *  the original. */
 internal fun compressImage(
-    context: android.content.Context,
+    context: Context,
     item: MediaItem,
     quality: Int,
     maxEdge: Int
 ): CompressResult {
     val original = originalBytes(context, item)
+    val sourceExif = readSourceExif(context, item.uri)
     val bitmap = decodeForCompress(context, item, maxEdge)
         ?: return CompressResult.Failed("decode")
+    var tempFile: File? = null
     return try {
         val encoded = encodeBestEffort(bitmap, quality, original)
             ?: return CompressResult.AlreadySmall.also { bitmap.recycle() }
+        val outWidth = bitmap.width
+        val outHeight = bitmap.height
+        bitmap.recycle()
 
+        tempFile = writeJpegWithMetadata(
+            context = context,
+            item = item,
+            jpegBytes = encoded.first,
+            width = outWidth,
+            height = outHeight,
+            sourceExif = sourceExif
+        )
+        val finalSize = tempFile?.length() ?: encoded.first.size.toLong()
+        val saved = original - finalSize
+        if (original > 0L && saved <= 0L) {
+            return CompressResult.AlreadySmall
+        }
+
+        val captureSec = Scanner.captureSecOf(item)
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "CURA_${item.displayName}.jpg")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Cura Compressed")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (captureSec > 0L) {
+                put(MediaStore.Images.Media.DATE_TAKEN, captureSec * 1000L)
+                put(MediaStore.MediaColumns.DATE_MODIFIED, captureSec)
+            }
         }
         val newUri = resolver.insert(
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), values
         )
         if (newUri == null) {
             Log.w(COMPRESS_TAG, "MediaStore insert failed: ${item.displayName}")
-            bitmap.recycle()
             return CompressResult.Failed("insert")
         }
 
         val ok = try {
             val out = resolver.openOutputStream(newUri)
                 ?: throw java.io.IOException("openOutputStream returned null")
-            out.use { it.write(encoded.first) }
-            resolver.update(
-                newUri,
-                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                null, null
-            )
+            out.use { dst ->
+                if (tempFile != null) {
+                    tempFile.inputStream().use { src -> src.copyTo(dst) }
+                } else {
+                    dst.write(encoded.first)
+                }
+            }
+            val commitValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+                if (captureSec > 0L) {
+                    put(MediaStore.Images.Media.DATE_TAKEN, captureSec * 1000L)
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, captureSec)
+                }
+            }
+            resolver.update(newUri, commitValues, null, null)
             true
         } catch (e: Exception) {
             Log.w(COMPRESS_TAG, "copy write failed: ${item.displayName}", e)
             runCatching { resolver.delete(newUri, null, null) } // drop the pending row
             false
         }
-        bitmap.recycle()
         if (!ok) return CompressResult.Failed("save")
 
-        // saved>0 is guaranteed by the ladder when original>0; if the size was
-        // unknown (0) we bail BEFORE writing anything — no orphan rows.
-        val saved = original - encoded.first.size
-        if (saved <= 0L) {
-            bitmap.recycle()
-            return CompressResult.AlreadySmall
-        }
+        if (saved <= 0L) return CompressResult.AlreadySmall
         PhotoMind.invalidate()
-        CompressResult.Done(saved, encoded.first.size.toLong(), encoded.second)
+        CompressResult.Done(saved, finalSize, encoded.second)
     } catch (e: Exception) {
         Log.w(COMPRESS_TAG, "compress failed: ${item.displayName}", e)
-        bitmap.recycle()
+        if (!bitmap.isRecycled) bitmap.recycle()
         CompressResult.Failed("error")
+    } finally {
+        tempFile?.delete()
+    }
+}
+
+/** Read EXIF from [uri], requesting unredacted GPS/location bytes when
+ *  ACCESS_MEDIA_LOCATION is granted on Android 10+. */
+private fun readSourceExif(context: Context, uri: Uri): ExifInterface? {
+    val resolver = context.contentResolver
+    val targetUri = if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    ) {
+        runCatching { MediaStore.setRequireOriginal(uri) }.getOrDefault(uri)
+    } else {
+        uri
+    }
+    return runCatching {
+        resolver.openInputStream(targetUri)?.use { ExifInterface(it) }
+    }.getOrNull() ?: if (targetUri != uri) {
+        runCatching {
+            resolver.openInputStream(uri)?.use { ExifInterface(it) }
+        }.getOrNull()
+    } else {
+        null
+    }
+}
+
+/** Write [jpegBytes] to a temp file and stamp all preserved EXIF tags onto it
+ *  (falling back to [Scanner.captureSecOf] when the source lacked EXIF dates). */
+private fun writeJpegWithMetadata(
+    context: Context,
+    item: MediaItem,
+    jpegBytes: ByteArray,
+    width: Int,
+    height: Int,
+    sourceExif: ExifInterface?
+): File? {
+    val tempFile = runCatching {
+        File.createTempFile("cura_comp_", ".jpg", context.cacheDir)
+    }.getOrNull() ?: return null
+
+    return try {
+        tempFile.writeBytes(jpegBytes)
+        val dstExif = ExifInterface(tempFile)
+        if (sourceExif != null) {
+            for (tag in PRESERVED_EXIF_TAGS) {
+                val value = sourceExif.getAttribute(tag)
+                if (!value.isNullOrEmpty()) {
+                    dstExif.setAttribute(tag, value)
+                }
+            }
+        }
+        // Pixels are already rotated to upright in decodeForCompress().
+        dstExif.setAttribute(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL.toString()
+        )
+        dstExif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, width.toString())
+        dstExif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, height.toString())
+        dstExif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, width.toString())
+        dstExif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, height.toString())
+
+        // If the original carried no EXIF capture time (e.g. PNG/WebP or
+        // stripped JPEG), stamp the best known capture time so galleries still
+        // place the compressed copy on the original day.
+        if (dstExif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL).isNullOrBlank()) {
+            val captureSec = Scanner.captureSecOf(item)
+            if (captureSec > 0L) {
+                val formatted = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                    .format(Date(captureSec * 1000L))
+                dstExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, formatted)
+                if (dstExif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED).isNullOrBlank()) {
+                    dstExif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, formatted)
+                }
+                if (dstExif.getAttribute(ExifInterface.TAG_DATETIME).isNullOrBlank()) {
+                    dstExif.setAttribute(ExifInterface.TAG_DATETIME, formatted)
+                }
+            }
+        }
+
+        dstExif.saveAttributes()
+        tempFile
+    } catch (e: Exception) {
+        Log.w(COMPRESS_TAG, "EXIF copy failed for ${item.displayName}", e)
+        tempFile
     }
 }
 

@@ -10,5 +10,5 @@ package com.celtaury.cura.core
  * Batch M: the real page is live — every donation keeps Cura ad-free.
  */
 object CuraLinks {
-    const val DONATION_URL: String = "https://linktr.ee/celtaury"
+    const val DONATION_URL: String = "https://sociabuzz.com/celtaury/support"
 }

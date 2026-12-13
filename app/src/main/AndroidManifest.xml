@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- Partial photo access on Android 14+ -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <!-- Preserve original GPS/location EXIF when compressing photos on Android 10+ -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <!-- 1.0: cleaning reminders nudge via notifications (API 33+ gate) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

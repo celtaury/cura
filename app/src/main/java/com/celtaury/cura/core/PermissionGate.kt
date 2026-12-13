@@ -49,20 +49,29 @@ fun mediaPermissions(): Array<String> =
         arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_MEDIA_VIDEO,
-            Manifest.permission.READ_MEDIA_AUDIO
+            Manifest.permission.READ_MEDIA_AUDIO,
+            Manifest.permission.ACCESS_MEDIA_LOCATION
         )
     } else {
         // Below R the delete ladder falls back to direct MediaStore writes
         // (Deleter.trashOrDelete), which need WRITE on top of READ. The
         // permission stops existing on R+ (manifest maxSdkVersion=29) —
         // there createDeleteRequest owns every delete with READ alone.
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q)
-            arrayOf(
+        when {
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                Manifest.permission.ACCESS_MEDIA_LOCATION
+            )
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             )
-        else
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            else -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.ACCESS_MEDIA_LOCATION
+            )
+        }
     }
 
 /** True when Cura can read media (full OR the Android-14 partial selection). */
